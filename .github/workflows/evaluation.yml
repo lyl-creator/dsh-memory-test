@@ -1,0 +1,43 @@
+name: Harness evaluation
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['evaluation/**', '.github/workflows/evaluation.yml']
+  pull_request:
+    paths: ['evaluation/**', '.github/workflows/evaluation.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run unit tests
+        run: node --test --test-isolation=none evaluation/metrics.test.mjs
+      - name: Install pinned Harness on Linux
+        if: runner.os == 'Linux'
+        run: npm install --prefix data/eval-harness --no-audit --no-fund --no-package-lock "@deepseek-ai/dsh@0.2.2-rc.5"
+      - name: Install pinned Harness on Windows
+        if: runner.os == 'Windows'
+        run: npm.cmd install --prefix data/eval-harness --no-audit --no-fund --no-package-lock "@deepseek-ai/dsh@0.2.2-rc.5"
+      - name: Replay the same cases on each platform
+        run: node evaluation/run.mjs --dsh-cli "data/eval-harness/node_modules/@deepseek-ai/dsh/lib/bin.js" --plugin-dir evaluation/fixtures/memory --groups "native,full" --limit 2 --output "data/eval smoke"
+      - name: Verify paired results and usage
+        run: node -e "const assert = require('node:assert/strict'); const data = require('./data/eval smoke/summary.json'); assert.equal(data.pairs[0].pairs, 2); assert.equal(data.pairs[0].tokenPairs, 2); assert.equal(data.groups[1].gateObserved, 2)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evaluation-${{ matrix.os }}
+          path: data/eval smoke/
+          if-no-files-found: ignore
