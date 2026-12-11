@@ -2,6 +2,8 @@
 
 评测工具在独立的 Harness profile 和工作区回放中文对话。它记录实际模型请求、压缩事件和问答结果，计算原生组、插件组与消融组的配对差异。使用 `--plugin-dir` 指向待测插件的包目录（包含 `package.json` 和 `src/`）。插件源码在 [DSH-Project](https://github.com/lyl-creator/DSH-Project) 项目中维护。运行器需要 Node.js 24.9 或更高版本，以及固定的 Harness CLI `0.2.2-rc.5`。核心评测在 Windows、Linux 使用相同命令。
 
+**Windows 组员入口** [Windows 操作说明 · MRCR A/B/C 对照](docs/windows-mrcr.md)
+
 ## 本地 GUI
 
 安装下节所列的固定版本 Harness 后，Windows PowerShell 与 Linux 使用同一命令启动。
