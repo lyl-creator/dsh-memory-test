@@ -28,7 +28,9 @@ export function datasetLibrary(repository, root) {
     ? (await Promise.all(['sessions.jsonl', 'questions.jsonl', 'governance_cases_v1.jsonl', 'splits.json']
       .map(name => exists(join(directory(id), name))))).every(Boolean)
     : await exists(local(id));
-  const command = 'npx @deepseek-ai/dsh@0.2.2-rc.5 web --patch "' + join(repository, 'evaluation', 'replay-web.patch.json') + '"';
+  const launcher = join(repository, 'evaluation', 'launch-replay.mjs');
+  const quoted = process.platform === 'win32' ? launcher.replaceAll("'", "''") : launcher.replaceAll("'", "'\\''");
+  const command = "node '" + quoted + "'";
 
   async function download(id) {
     if (!dataset(id)) throw new Error('未知数据集');

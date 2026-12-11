@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: '24'
       - name: Run unit tests
-        run: node --test --test-isolation=none evaluation/metrics.test.mjs evaluation/longmemeval.test.mjs
+        run: node --test --test-isolation=none evaluation/metrics.test.mjs evaluation/longmemeval.test.mjs evaluation/launch-replay.test.mjs
       - name: Install pinned Harness on Linux
         if: runner.os == 'Linux'
         run: npm install --prefix data/eval-harness --no-audit --no-fund --no-package-lock "@deepseek-ai/dsh@0.2.2-rc.5"

@@ -5,11 +5,13 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { assembleTrace } from './metrics.mjs';
 
+export const HARNESS_VERSION = '0.2.2-rc.5';
+
 export async function stageHarness(root, executable, pluginDirectory, codeBuddy) {
   const cli = await realpath(executable);
   const requireHost = createRequire(cli);
   const { version } = requireHost('@deepseek-ai/dsh/package.json');
-  if (version !== '0.2.2-rc.5') throw new Error(`Expected Harness 0.2.2-rc.5, got ${version}`);
+  if (version !== HARNESS_VERSION) throw new Error(`Expected Harness ${HARNESS_VERSION}, got ${version}`);
 
   const staged = join(root, 'plugin');
   const dependencies = join(staged, 'node_modules', '@deepseek-ai');

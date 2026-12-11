@@ -39,10 +39,10 @@ node gui/server.mjs
 
 MRCR 档位沿用上游上下文分桶。Harness 实际用量取决于所选模型、系统提示、插件注入与压缩。数据转换去掉上游开头的少样本演示，保留目标会话和考题。工具报告的是逐字复现正确率（忽略首尾空白）。LongDS 套用本工具的逐题评分，评分器读取参考答案，Harness 会话工作区只预置官方输入 CSV。两个新数据源都沿用 Harness 的自然压缩。
 
-MRCR 及含原始回复的自备 JSONL 需要原角色回放桥。从 GUI 选中 MRCR 后复制启动命令，在终端用它启动 Harness Web。若原服务仍开着，先关闭原服务，再复制新启动链接。Windows PowerShell 和 Linux 可以使用同一个命令形式。
+MRCR 及含原始回复的自备 JSONL 需要原角色回放桥。从 GUI 选中 MRCR 后复制启动命令，在终端用它启动 Harness Web。若原服务仍开着，先关闭原服务，再复制新启动链接。启动脚本会优先复用本机已有的兼容版本，包括 npm 全局安装、项目内已安装的副本和 npx 缓存。找不到兼容版本时，npm 会获取 DSH `0.2.2-rc.5`。Windows 在 PowerShell 中粘贴 GUI 给出的命令即可。
 
 ~~~sh
-npx @deepseek-ai/dsh@0.2.2-rc.5 web --patch "/评测工具路径/evaluation/replay-web.patch.json"
+node '/评测工具路径/evaluation/launch-replay.mjs'
 ~~~
 
 回放桥仅处理评测工具专用工作区中与本轮请求 ID 匹配的历史回复。每段对话在 Harness Web 里是一个新会话，原始助手文本按助手角色保存。回放原始回复本身无需调用主模型，其合成用时不进入实测延迟。评分轮和记录到的辅助调用按实际用量统计。待测插件仍由操作者在 Harness 中手动切换。自备 JSONL 的历史轮可写成 `{"text":"原始用户消息","assistant":"原始助手回复"}`，评分轮继续写 `check`。

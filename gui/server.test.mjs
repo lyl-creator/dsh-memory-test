@@ -156,6 +156,7 @@ test('dataset cache deletion and history deletion preserve Harness workspaces', 
   const origin = 'http://127.0.0.1:' + server.address().port;
   const get = path => fetch(origin + path).then(response => response.json());
   const remove = (path, source = origin) => fetch(origin + path, { method: 'DELETE', headers: { Origin: source } });
+  assert.match((await get('/api/datasets')).replayCommand, /^node '.+launch-replay\.mjs'$/u);
   assert.equal((await get('/api/datasets')).items.find(row => row.id === dataset).ready, true);
   assert.equal((await remove('/api/datasets/' + dataset, 'http://other')).status, 403);
   assert.equal((await remove('/api/datasets/' + dataset)).status, 200);
