@@ -14,6 +14,7 @@ from matplotlib.ticker import PercentFormatter, StrMethodFormatter
 def draw(summary, output):
     mock = "Mock model / estimated tokens" if summary["mode"] == "mock" else "Provider-reported tokens"
     groups = summary["groups"]
+    single_turn = summary.get("protocol") == "longmemeval-single-turn"
     figure, (quality, retention) = plt.subplots(1, 2, figsize=(12, 4.8), layout="constrained")
     figure.suptitle(f"DeepSeek Harness memory evaluation · {mock}", fontweight="bold")
     palette = {group["id"]: f"C{index % 10}" for index, group in enumerate(groups)}
@@ -31,29 +32,45 @@ def draw(summary, output):
         quality.annotate(", ".join(ids), (tokens, accuracy), xytext=(5, 6), textcoords="offset points", fontsize=8)
     if not points:
         quality.text(0.5, 0.5, "No variant has complete usage", ha="center", transform=quality.transAxes)
-    quality.set(title="Accuracy vs. token usage", xlabel="Mean full-case tokens", ylabel="Accuracy")
+    quality.set(
+        title="Accuracy vs. token usage",
+        xlabel="Mean tokens per question" if single_turn else "Mean full-case tokens",
+        ylabel="Exact match" if single_turn else "Accuracy",
+    )
     quality.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
     quality.margins(x=0.18)
 
-    controlled = bool(summary.get("extraTurns"))
-    curves = {}
-    for group in groups:
-        samples = group["controlledRetention"] if controlled else group["retention"]
-        if samples:
-            curve = tuple((sample["distance"], sample["accuracy"]) for sample in samples)
-            curves.setdefault(curve, []).append(group["id"])
-    for curve, ids in curves.items():
-        distance, accuracy = zip(*curve)
-        retention.plot(distance, accuracy, marker="o", label=", ".join(ids), color=palette[ids[0]])
-    if retention.lines:
-        retention.legend(fontsize=8)
+    if single_turn:
+        available = [group for group in groups if group["candidateRecall"] is not None]
+        if available:
+            retention.bar(
+                [group["id"] for group in available],
+                [group["candidateRecall"] for group in available],
+                color=[palette[group["id"]] for group in available],
+            )
+        else:
+            retention.text(0.5, 0.5, "No group reports retrieval candidates", ha="center", transform=retention.transAxes)
+        retention.set(title="Evidence recall", ylabel="Recall@K")
     else:
-        retention.text(0.5, 0.5, "No valid labelled evidence", ha="center", transform=retention.transAxes)
-    retention.set(
-        title="Accuracy by evidence distance",
-        xlabel="Added distractor turns" if controlled else "Turns since oldest annotated evidence",
-        ylabel="Accuracy",
-    )
+        controlled = bool(summary.get("extraTurns"))
+        curves = {}
+        for group in groups:
+            samples = group["controlledRetention"] if controlled else group["retention"]
+            if samples:
+                curve = tuple((sample["distance"], sample["accuracy"]) for sample in samples)
+                curves.setdefault(curve, []).append(group["id"])
+        for curve, ids in curves.items():
+            distance, accuracy = zip(*curve)
+            retention.plot(distance, accuracy, marker="o", label=", ".join(ids), color=palette[ids[0]])
+        if retention.lines:
+            retention.legend(fontsize=8)
+        else:
+            retention.text(0.5, 0.5, "No valid labelled evidence", ha="center", transform=retention.transAxes)
+        retention.set(
+            title="Accuracy by evidence distance",
+            xlabel="Added distractor turns" if controlled else "Turns since oldest annotated evidence",
+            ylabel="Accuracy",
+        )
     for axis in (quality, retention):
         axis.set_ylim(-0.05, 1.10)
         axis.yaxis.set_major_formatter(PercentFormatter(xmax=1))

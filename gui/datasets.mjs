@@ -1,0 +1,85 @@
+import { execFile } from 'node:child_process';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { loadTimlReplay } from '../evaluation/timlmembench.mjs';
+
+const bands = [[4, 8], [8, 16], [16, 32], [32, 64], [64, 128], [128, 256], [256, 512], [512, 1024]];
+const mrcrSource = 'https://github.com/google-deepmind/eval_hub/tree/master/eval_hub/mrcr_v2';
+const catalog = [
+  { id: 'timlmembench', label: 'TimlMemBench 中文', description: '中文记忆题，助手实时回答', source: 'https://github.com/lyirs/TimlMemBench' },
+  ...bands.map(([low, high]) => ({ id: 'mrcr-' + low * 1024 + '-' + high * 1024,
+    label: 'MRCR v2 · ' + low + '–' + high + 'K', description: '8 针 · 英文 · 按原角色回放 · 每档取前 10 段',
+    source: mrcrSource, exactReplay: true })),
+  { id: 'longds-netflix', label: 'LongDS v1.1 Lite · Netflix', description: '官方 task2 · 1 段 34 轮 · 助手实时分析',
+    source: 'https://huggingface.co/datasets/zjunlp/LongDS' },
+];
+const script = fileURLToPath(new URL('../evaluation/datasets.py', import.meta.url));
+const execute = promisify(execFile);
+
+export function datasetLibrary(repository, root) {
+  const jobs = new Map();
+  const directory = id => id === 'timlmembench' ? join(repository, 'data', 'timlmembench-zh') : join(root, id);
+  const dataset = id => catalog.find(item => item.id === id);
+  const exists = path => lstat(path).then(file => file.isFile()).catch(() => false);
+  const local = id => join(directory(id), 'replay.jsonl');
+  const installed = async id => id === 'timlmembench'
+    ? (await Promise.all(['sessions.jsonl', 'questions.jsonl', 'governance_cases_v1.jsonl', 'splits.json']
+      .map(name => exists(join(directory(id), name))))).every(Boolean)
+    : await exists(local(id));
+  const command = 'npx @deepseek-ai/dsh@0.2.2-rc.5 web --patch "' + join(repository, 'evaluation', 'replay-web.patch.json') + '"';
+
+  async function download(id) {
+    if (!dataset(id)) throw new Error('未知数据集');
+    if (jobs.get(id)?.status === 'downloading') return;
+    jobs.set(id, { status: 'downloading' });
+    try {
+      await mkdir(root, { recursive: true });
+      if (await installed(id)) {
+        jobs.delete(id);
+        return;
+      }
+      const temp = await mkdtemp(join(root, '.download-'));
+      try {
+        if (id === 'timlmembench') {
+          await loadTimlReplay(temp);
+          await mkdir(join(directory(id), '..'), { recursive: true });
+        } else {
+          const custom = process.env.DSH_EVAL_PYTHON;
+          const windows = !custom && process.platform === 'win32';
+          const { stdout } = await execute(custom ?? (windows ? 'py' : 'python3'),
+            [...(windows ? ['-3'] : []), script, id, temp, '10'], { timeout: 900_000, windowsHide: true });
+          await writeFile(join(temp, 'info.json'), JSON.stringify({ cases: Number(stdout.trim()) }));
+        }
+        // An interrupted TimlMemBench run may already have cached individual assets.
+        if (id === 'timlmembench') await rm(directory(id), { recursive: true, force: true });
+        await rename(temp, directory(id));
+        jobs.delete(id);
+      } finally {
+        await rm(temp, { recursive: true, force: true });
+      }
+    } catch (error) {
+      const detail = error.stderr?.trim().split('\n').at(-1) || error.message;
+      jobs.set(id, { status: 'error', error: '下载失败。' + detail });
+    }
+  }
+
+  return {
+    command, dataset, installed, local, download,
+    async list() {
+      return Promise.all(catalog.map(async item => {
+        const ready = await installed(item.id);
+        const info = ready && item.id !== 'timlmembench' ? await readFile(join(directory(item.id), 'info.json'), 'utf8').then(JSON.parse).catch(() => null) : null;
+        return { ...item, ready, ...info, ...jobs.get(item.id) };
+      }));
+    },
+    busy: id => jobs.get(id)?.status === 'downloading',
+    async remove(id) {
+      if (!dataset(id)) throw new Error('未知数据集');
+      if (jobs.get(id)?.status === 'downloading') throw new Error('请等待下载完成');
+      await rm(directory(id), { recursive: true, force: true });
+      jobs.delete(id);
+    },
+  };
+}

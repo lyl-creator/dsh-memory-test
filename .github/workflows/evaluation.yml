@@ -3,9 +3,9 @@ name: Harness evaluation
 on:
   workflow_dispatch:
   push:
-    paths: ['evaluation/**', '.github/workflows/evaluation.yml']
+    paths: ['evaluation/**', 'gui/**', '.github/workflows/evaluation.yml']
   pull_request:
-    paths: ['evaluation/**', '.github/workflows/evaluation.yml']
+    paths: ['evaluation/**', 'gui/**', '.github/workflows/evaluation.yml']
 
 permissions:
   contents: read
@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: '24'
       - name: Run unit tests
-        run: node --test --test-isolation=none evaluation/metrics.test.mjs
+        run: node --test --test-isolation=none evaluation/metrics.test.mjs evaluation/longmemeval.test.mjs
       - name: Install pinned Harness on Linux
         if: runner.os == 'Linux'
         run: npm install --prefix data/eval-harness --no-audit --no-fund --no-package-lock "@deepseek-ai/dsh@0.2.2-rc.5"
@@ -35,6 +35,15 @@ jobs:
         run: node evaluation/run.mjs --dsh-cli "data/eval-harness/node_modules/@deepseek-ai/dsh/lib/bin.js" --plugin-dir evaluation/fixtures/memory --groups "native,full" --limit 2 --output "data/eval smoke"
       - name: Verify paired results and usage
         run: node -e "const assert = require('node:assert/strict'); const data = require('./data/eval smoke/summary.json'); assert.equal(data.pairs[0].pairs, 2); assert.equal(data.pairs[0].tokenPairs, 2); assert.equal(data.groups[1].gateObserved, 2)"
+      - name: Exercise the local GUI and LongMemEval
+        env:
+          DSH_GUI_TEST_CLI: data/eval-harness/node_modules/@deepseek-ai/dsh/lib/bin.js
+        run: node --test --test-isolation=none gui/server.test.mjs
+      - name: Validate Windows launcher process cleanup
+        if: runner.os == 'Windows'
+        env:
+          DSH_GUI_TEST_CLI: data/eval-harness/node_modules/@deepseek-ai/dsh/lib/bin.js
+        run: node --test --test-isolation=none gui/launch-windows.test.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

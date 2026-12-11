@@ -1,0 +1,2 @@
+launch-windows.cmd text eol=crlf
+launch-linux.sh text eol=lf

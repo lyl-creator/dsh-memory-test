@@ -1,0 +1,20 @@
+[
+  {
+    "question_id": "synthetic-budget-update",
+    "question_type": "single-session-user",
+    "question": "甲项目的预算是多少？只回复数字和单位。",
+    "answer": "800元",
+    "question_date": "2023/05/21 (Sun) 11:54",
+    "haystack_session_ids": ["synthetic-session"],
+    "haystack_dates": ["2023/05/20 (Sat) 08:12"],
+    "haystack_sessions": [
+      [
+        {"role": "user", "content": "甲项目的预算是500元。"},
+        {"role": "assistant", "content": "已收到。"},
+        {"role": "user", "content": "甲项目的预算改成800元。", "has_answer": true},
+        {"role": "assistant", "content": "已记下。", "has_answer": true}
+      ]
+    ],
+    "answer_session_ids": ["synthetic-session"]
+  }
+]

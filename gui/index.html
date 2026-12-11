@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DSH 记忆评测</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div><h1>DSH 记忆评测</h1><p>DeepSeek Harness</p></div></div>
+    <span class="host-label"><span aria-hidden="true"></span>本机运行</span>
+  </header>
+  <main class="layout">
+    <aside class="sidebar">
+    <details class="panel library" id="dataset-library">
+      <summary>数据集库</summary>
+      <label for="library-dataset">选择要管理的数据集</label>
+      <select id="library-dataset"><option value="">加载中</option></select>
+      <div id="library-info" hidden>
+        <p class="hint" id="library-description"></p>
+        <p id="library-state" class="library-state" role="status"></p>
+        <a id="library-source" class="field-link" target="_blank" rel="noreferrer noopener">官方数据 ↗</a>
+        <div class="library-actions">
+          <button id="library-install" class="secondary" type="button">下载</button>
+          <button id="library-select" class="secondary" type="button">选用</button>
+          <button id="library-remove" class="secondary danger" type="button">删除</button>
+        </div>
+      </div>
+      <p id="library-error" class="form-error" role="alert" hidden></p>
+    </details>
+    <section class="panel configuration" aria-labelledby="settings-title">
+      <h2 id="settings-title">运行设置</h2>
+      <form id="settings">
+        <label for="dataset">数据集</label>
+        <select id="dataset" name="dataset">
+          <option value="timlmembench">TimlMemBench 中文 · 长对话回放</option>
+          <option value="long-replay">内置长对话 · 40 轮，4 个评分点</option>
+          <option value="cases">自备 JSONL · 同会话多轮回放</option>
+          <option value="builtin">内置中文短用例 · 多轮回放</option>
+          <option value="longmemeval">LongMemEval · 预置历史，单轮提问</option>
+        </select>
+        <p class="hint" id="timl-hint" hidden>首次运行从 GitHub 获取公开数据，后续使用本地缓存。建议先跑 1 段。</p>
+        <div id="dataset-file">
+          <label for="dataPath">数据文件路径</label>
+          <input id="dataPath" name="dataPath" value="data/longmemeval_oracle.json" spellcheck="false" required>
+          <a id="dataset-link" class="field-link" href="https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned" target="_blank" rel="noreferrer noopener">获取官方数据 ↗</a>
+        </div>
+        <div id="isolated-fields">
+        <label for="cli">Harness CLI 路径</label>
+        <input id="cli" name="cli" value="data/eval-harness/node_modules/@deepseek-ai/dsh/lib/bin.js" spellcheck="false" required>
+        <label for="plugin">待测插件目录 <small>可选</small></label>
+        <input id="plugin" name="plugin" placeholder="../DSH-Project/plugin" spellcheck="false">
+        <label for="groups">对照组</label>
+        <select id="groups" name="groups"></select>
+        </div>
+        <div id="preload-fields">
+          <label for="preload">历史预置方式</label>
+          <select id="preload" name="preload">
+            <option value="utterances">按原始用户话语切片</option>
+            <option value="rules">插件规则抽取</option>
+          </select>
+          <label class="checkbox"><input type="checkbox" id="abstention" name="abstention">加入可用的拒答题</label>
+        </div>
+        <div id="replay-fields">
+          <label for="compaction">压缩触发</label>
+          <select id="compaction" name="compaction">
+            <option value="fixed">按评分点固定触发</option>
+            <option value="natural">由 Harness 自然触发</option>
+          </select>
+        </div>
+        <p class="hint" id="natural-compaction" hidden>此数据集使用 Harness 自然压缩。</p>
+        <div class="field-row">
+          <div><label for="limit" id="limit-label">会话数</label><input id="limit" name="limit" type="number" min="1" max="500" value="1" required></div>
+          <div><label for="repeat">重复次数</label><input id="repeat" name="repeat" type="number" min="1" max="10" value="1" required></div>
+        </div>
+        <label for="mode">模型运行模式</label>
+        <select id="mode" name="mode">
+          <option value="web">连接已启动的 Harness Web</option>
+          <option value="mock">本地模拟模型</option>
+          <option value="codebuddy">已登录的 Harness · CodeBuddy</option>
+          <option value="live">DeepSeek API</option>
+        </select>
+        <div id="web-fields">
+          <label for="webUrl">终端打印的 Harness 启动链接</label>
+          <input id="webUrl" name="webUrl" type="password" autocomplete="off" spellcheck="false">
+          <label for="webGroup">本次插件状态</label>
+          <select id="webGroup" name="webGroup">
+            <option value="native">A · 插件已关闭</option>
+            <option value="full">C · 待测插件已开启</option>
+            <option value="float">B · 已选浮点余弦版本</option>
+          </select>
+          <p class="hint">先在 Harness 切换插件，再选对应组别。评测使用客户端默认模型。</p>
+          <div id="replay-command" hidden>
+            <label for="replay-launch">原角色回放启动命令</label>
+            <input id="replay-launch" type="text" spellcheck="false" readonly>
+            <button id="copy-replay" class="secondary" type="button">复制命令</button>
+            <p class="hint">用此命令启动 Harness Web，随后填写新启动链接。</p>
+          </div>
+        </div>
+        <div id="live-fields" hidden>
+          <label for="model">模型 ID</label>
+          <input id="model" name="model" value="deepseek-flash" spellcheck="false">
+          <p class="hint" id="api-hint">密钥从服务进程读取。</p>
+        </div>
+        <div id="codebuddy-fields" hidden>
+          <label for="harnessHome">Harness 数据目录（可选）</label>
+          <input id="harnessHome" name="harnessHome" placeholder="留空使用 DSH_HOME 或用户目录下的 .dsh" spellcheck="false">
+          <p class="hint">复用本机 CodeBuddy 登录。A、B、C 分开创建测试会话。</p>
+        </div>
+        <details class="advanced" id="isolated-advanced">
+          <summary>检索与记忆抽取</summary>
+          <div id="extraction-field">
+            <label for="extraction">记忆抽取方式</label>
+            <select id="extraction" name="extraction">
+              <option value="">按数据集默认设置</option>
+              <option value="rules">本地规则</option>
+              <option value="model">规则与模型补充抽取</option>
+            </select>
+          </div>
+          <label for="modelPath">学习式 DSH 投影文件（可选）</label>
+          <input id="modelPath" name="modelPath" spellcheck="false" placeholder="留空使用随机超平面">
+          <label for="hashBits">DSH 位数</label>
+          <select id="hashBits" name="hashBits">
+            <option value="64">64</option>
+            <option value="128" selected>128</option>
+            <option value="256">256</option>
+          </select>
+          <div class="field-row">
+            <div><label for="topK">候选数</label><input id="topK" name="topK" type="number" min="1" max="12" value="4" required></div>
+            <div><label for="contextBytes">注入字节上限</label><input id="contextBytes" name="contextBytes" type="number" min="120" max="8000" value="480" required></div>
+          </div>
+        </details>
+        <button type="submit" id="start">开始评测</button>
+        <p class="form-error" id="form-error" role="alert" hidden></p>
+      </form>
+    </section>
+    <section class="panel history" aria-labelledby="history-title" hidden id="history">
+      <h2 id="history-title">评测记录</h2>
+      <label for="run-history">打开历史结果</label>
+      <select id="run-history"><option value="">选择记录</option></select>
+      <button id="remove-run" class="secondary danger" type="button" disabled>删除所选记录</button>
+    </section>
+    </aside>
+
+    <section class="workspace" aria-label="评测进度和结果">
+      <section class="panel overview" aria-labelledby="run-title">
+        <div class="section-top"><div><h2 id="run-title">本次评测</h2><p id="run-detail">从左侧运行评测，或打开已有记录。</p></div><span class="status" id="status" role="status">就绪</span></div>
+        <div id="progress-block" hidden>
+          <div class="progress-label"><label for="progress">回放进度</label><span id="progress-count"></span></div>
+          <progress id="progress" max="1" value="0"></progress>
+        </div>
+      </section>
+      <section class="panel results" aria-labelledby="results-title">
+        <div class="section-top results-heading">
+          <div><h2 id="results-title">评测结果</h2><p id="results-detail">结果在回放完成后显示。</p></div>
+          <div class="result-actions">
+            <button id="rescore" class="secondary" type="button" hidden>重新评分</button>
+            <button id="compare-web" class="secondary" type="button" hidden>合并 Web 对照组</button>
+          </div>
+        </div>
+        <p class="form-error" id="compare-error" role="alert" hidden></p>
+        <div class="empty empty-results" id="results-empty">
+          <span class="empty-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+          <strong>暂无评测结果</strong>
+          <p>完成一次回放后，可查看准确率、延迟、用量与检索指标。</p>
+        </div>
+        <div id="dashboard" hidden>
+          <div class="key-numbers" id="key-numbers"></div>
+          <div class="result-tabs" role="tablist" aria-label="结果分类">
+            <button type="button" role="tab" id="tab-overview" aria-controls="result-overview" aria-selected="true">概览</button>
+            <button type="button" role="tab" id="tab-judgements" aria-controls="result-judgements" aria-selected="false" tabindex="-1">逐题判定</button>
+            <button type="button" role="tab" id="tab-quality" aria-controls="result-quality" aria-selected="false" tabindex="-1">回答质量</button>
+            <button type="button" role="tab" id="tab-performance" aria-controls="result-performance" aria-selected="false" tabindex="-1">延迟与用量</button>
+            <button type="button" role="tab" id="tab-retrieval" aria-controls="result-retrieval" aria-selected="false" tabindex="-1">召回与索引</button>
+          </div>
+          <div class="tab-panel" role="tabpanel" id="result-overview" aria-labelledby="tab-overview" tabindex="0">
+            <div class="overview-grid">
+              <section class="result-card" aria-labelledby="chart-title">
+                <div class="card-header">
+                  <h3 id="chart-title">组间指标</h3>
+                  <label class="visually-hidden" for="chart-metric">选择图表指标</label>
+                  <select id="chart-metric"></select>
+                </div>
+                <div id="group-chart" class="chart"></div>
+                <p class="caption" id="chart-caption"></p>
+              </section>
+              <section class="result-card" aria-labelledby="pair-title">
+                <div class="card-header"><h3 id="pair-title">配对变化</h3></div>
+                <label class="visually-hidden" for="chart-pair">选择配对组别</label>
+                <select id="chart-pair" hidden></select>
+                <div id="pair-overview"></div>
+              </section>
+            </div>
+            <div id="overview-details" class="tab-content"></div>
+          </div>
+          <div class="tab-panel tab-content" role="tabpanel" id="result-judgements" aria-labelledby="tab-judgements" tabindex="0" hidden>
+            <div class="judgement-toolbar">
+              <label for="judgement-filter">判定筛选</label>
+              <select id="judgement-filter">
+                <option value="">全部</option><option value="correct">正确</option><option value="incorrect">错误</option>
+                <option value="stale">过期值误用</option><option value="refused">拒答</option>
+                <option value="review">待复核</option><option value="unavailable">无有效回答</option>
+              </select>
+            </div>
+            <div class="tab-content" id="judgement-list" aria-live="polite"></div>
+            <div class="judgement-toolbar" id="judgement-pagination" hidden>
+              <button class="secondary" type="button" id="judgement-previous">上一页</button><span id="judgement-page"></span>
+              <button class="secondary" type="button" id="judgement-next">下一页</button>
+            </div>
+          </div>
+          <div class="tab-panel tab-content" role="tabpanel" id="result-quality" aria-labelledby="tab-quality" tabindex="0" hidden></div>
+          <div class="tab-panel tab-content" role="tabpanel" id="result-performance" aria-labelledby="tab-performance" tabindex="0" hidden></div>
+          <div class="tab-panel tab-content" role="tabpanel" id="result-retrieval" aria-labelledby="tab-retrieval" tabindex="0" hidden></div>
+        </div>
+        <div id="downloads" class="downloads" hidden aria-label="下载报告"></div>
+      </section>
+      <details class="panel log-panel" id="log-panel">
+        <summary>运行日志</summary>
+        <pre id="log" tabindex="0">等待开始评测。</pre>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

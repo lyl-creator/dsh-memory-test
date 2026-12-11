@@ -1,8 +1,8 @@
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { LlmAdapter } from '@deepseek-ai/dsh-llm';
 
 export const name = 'semantic-memory-evaluation';
-export const inject = ['llm', 'compaction', 'tokenMeter'];
+export const inject = ['llm', 'compaction', 'tokenMeter', 'systemPrompt'];
 
 const options = JSON.parse(process.env.DSH_MEMORY_EVAL_TURN ?? '{}');
 const now = () => performance.timeOrigin + performance.now();
@@ -19,7 +19,7 @@ function injectedMemory(messages, sessionId) {
   for (const message of messages) {
     if (message.source?.kind !== 'runtime-context') continue;
     for (const section of message.source.sections ?? []) {
-      if (section.name !== 'dsh-semantic-memory') continue;
+      if (!['dsh-semantic-memory', 'evaluation:bm25'].includes(section.name)) continue;
       bytes += Buffer.byteLength(section.text);
       for (const line of section.text.split('\n')) {
         const match = / \[(?:(?<session>[^:\]\n]+):)?(?<seq>\d+)\]$/u.exec(line);
@@ -38,7 +38,13 @@ function installMock(ctx) {
 
     async *stream(request) {
       let text = request.purpose === 'compaction' ? '历史对话已压缩。' : '已收到。';
-      if (request.purpose === 'semantic-memory-extraction') text = '[]';
+      if (request.purpose === 'semantic-memory-extraction') {
+        const facts = options.timlReplay ? JSON.parse(textOf(request.messages.at(-1))).sources.map(source => {
+          const quote = source.text.split('\\n').at(-1).slice(0, 150);
+          return { seq: source.seq, entity: '历史对话', slot: '消息' + source.seq, intent: '陈述', quote, value: quote };
+        }) : [];
+        text = JSON.stringify(facts);
+      }
       if (!request.purpose && options.probe) {
         const visible = request.messages.filter(message => message.role === 'user').map(textOf).join('\n');
         const { expected, standalone } = options.probe;
@@ -59,15 +65,22 @@ function installMock(ctx) {
 
 export function apply(ctx) {
   if (options.mock) installMock(ctx);
+  if (options.contextFile) {
+    const context = JSON.parse(readFileSync(options.contextFile, 'utf8'));
+    for (const [key, name] of [['questionDate', 'evaluation:date'], ['fullHistory', 'evaluation:history'], ['lexical', 'evaluation:bm25']]) {
+      if (context[key]) ctx.systemPrompt.context({ name, order: 549, interpolate: false, text: context[key] });
+    }
+  }
 
   let callId = 0;
   let rootSession;
+  const compactionStarts = new Map();
   ctx.on('llm/stream', async function* (request, next) {
     const id = ++callId;
     const start = now();
     const purpose = request.purpose ?? 'conversation';
     record({
-      type: 'call-start', id, purpose, provider: request.provider, model: request.model,
+      type: 'call-start', id, purpose, provider: request.provider, model: request.model, startedAt: start,
       session: request.sessionId,
       ...(purpose === 'conversation' ? { injection: injectedMemory(request.messages, request.sessionId) } : {}),
     });
@@ -103,14 +116,18 @@ export function apply(ctx) {
     if (event.type === 'user/message' && event.data.source.kind === 'user') {
       record({ type: 'user', seq: event.seq, session: session.id });
     }
+    if (event.type === 'compaction/start') compactionStarts.set(event.data.compactionId, now());
     if (event.type === 'compaction/summary') {
       record({
-        type: 'compaction', session: session.id, shadowed: event.data.shadowedSeqs,
+        type: 'compaction', session: session.id, shadowed: event.data.shadowedSeqs, at: now(),
         modelCall: event.data.llmStreamCall === true,
       });
     }
-    if (event.type === 'compaction/end' && event.data.error) {
-      record({ type: 'compaction-error', session: session.id, reason: event.data.error });
+    if (event.type === 'compaction/end') {
+      const start = compactionStarts.get(event.data.compactionId);
+      compactionStarts.delete(event.data.compactionId);
+      record({ type: event.data.error ? 'compaction-error' : 'compaction-duration', session: session.id,
+        elapsedMs: start === undefined ? undefined : now() - start, reason: event.data.error });
     }
   });
 
@@ -118,8 +135,12 @@ export function apply(ctx) {
     if (session !== rootSession) return;
     record({
       type: 'recall', searched: decision.searched, failed: decision.failed === true,
+      search: decision.search,
       candidates: decision.candidates.map(({ session, seq }) => ({ session, seq })),
     });
+  });
+  ctx.on('semantic-memory/write', (session, measurements) => {
+    if (session === rootSession) record({ type: 'memory-write', at: now(), ...measurements });
   });
 
   if (options.forceCompaction) {
