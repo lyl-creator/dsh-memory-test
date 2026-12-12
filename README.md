@@ -4,6 +4,8 @@
 
 **Windows 组员入口** [Windows 操作说明 · MRCR A/B/C 对照](docs/windows-mrcr.md)
 
+**Windows 开发入口** [迁移与 Codex 开发交接](docs/windows-handoff.md)
+
 ## 本地 GUI
 
 安装下节所列的固定版本 Harness 后，Windows PowerShell 与 Linux 使用同一命令启动。
