@@ -50,6 +50,11 @@ public static class DshEvaluationJob
 
     public static void FenceProcess()
     {
+        FenceProcess(GetCurrentProcess());
+    }
+
+    public static void FenceProcess(IntPtr process)
+    {
         // The attribute pointer is null so the handle is not inherited.
         IntPtr job = CreateJobObject(IntPtr.Zero, null);
         if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -60,10 +65,10 @@ public static class DshEvaluationJob
             limits.Basic.LimitFlags = KillOnClose;
             if (!SetInformationJobObject(job, ExtendedLimitInformation, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits))))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
-            if (!AssignProcessToJobObject(job, GetCurrentProcess()))
+            if (!AssignProcessToJobObject(job, process))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
-            // PowerShell owns the handle for its lifetime. Closing its console
-            // closes the handle and terminates the server and evaluation tree.
+            // The calling host owns this non-inherited handle for its lifetime.
+            // Exiting the host terminates the server and evaluation tree.
         }
         catch
         {

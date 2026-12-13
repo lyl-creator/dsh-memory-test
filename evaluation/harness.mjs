@@ -1,14 +1,29 @@
+import { portable, externalCli } from './external.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdir, open, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { cp, mkdir, open, readFile, readdir, realpath, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { assembleTrace } from './metrics.mjs';
 
 export const HARNESS_VERSION = '0.2.2-rc.5';
 
+async function identifyPlugin(staged) {
+  const contents = await readFile(join(staged, 'package.json'));
+  const { name, version } = JSON.parse(contents);
+  const hash = createHash('sha256').update(contents);
+  const files = await readdir(join(staged, 'src'), { recursive: true, withFileTypes: true });
+  for (const path of files.filter(file => file.isFile()).map(file => join(file.parentPath, file.name)).sort()) {
+    hash.update(JSON.stringify([path.slice(staged.length + 1).replaceAll('\\', '/'),
+      createHash('sha256').update(await readFile(path)).digest('hex')]));
+  }
+  return { name, version, sha256: hash.digest('hex') };
+}
+
 export async function stageHarness(root, executable, pluginDirectory, codeBuddy) {
-  const cli = await realpath(executable);
+  const external = portable ? await externalCli(executable) : null;
+  const cli = await realpath(external?.cli ?? executable);
   const requireHost = createRequire(cli);
   const { version } = requireHost('@deepseek-ai/dsh/package.json');
   if (version !== HARNESS_VERSION) throw new Error(`Expected Harness ${HARNESS_VERSION}, got ${version}`);
@@ -42,7 +57,8 @@ export async function stageHarness(root, executable, pluginDirectory, codeBuddy)
     // Windows junctions work for local directories without Developer Mode.
     await symlink(dirname(manifest), join(dependencies, dependency), process.platform === 'win32' ? 'junction' : 'dir');
   }
-  return { cli, version, staged, observer, codeBuddyEntry };
+  return { cli, launcher: external?.launcher, version, staged, observer, codeBuddyEntry,
+    plugin: pluginDirectory ? await identifyPlugin(staged) : undefined };
 }
 
 export async function findCodeBuddy(home) {
@@ -99,14 +115,14 @@ export async function configureRun(harness, root, variant, config) {
   ];
   if (variant.localCompaction) patches.push({ id: 'compaction-basic', disabled: true });
   await writeFile(patch, JSON.stringify(patches));
-  return { cli: harness.cli, home, cwd, patch, root, databasePath, timeout: config.timeout, mock: config.mode === 'mock', codeBuddyAuth: config.codeBuddy?.auth };
+  return { cli: harness.cli, launcher: harness.launcher, home, cwd, patch, root, databasePath, timeout: config.timeout, mock: config.mode === 'mock', codeBuddyAuth: config.codeBuddy?.auth };
 }
 
 function parseLines(content) {
   return content.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
 
-export async function runTurn(run, { number, session, prompt, forceCompaction, probe, context, timlReplay }) {
+export async function runTurn(run, { number, session, prompt, forceCompaction, threshold, probe, context, timlReplay }) {
   const trace = join(run.root, `turn-${number}.jsonl`);
   const stdinPath = join(run.root, 'stdin.txt');
   const stdoutPath = join(run.root, 'stdout.jsonl');
@@ -120,7 +136,7 @@ export async function runTurn(run, { number, session, prompt, forceCompaction, p
   const overrides = {
     DSH_HOME: run.home, DSH_TELEMETRY_DISABLED: '1',
     ...(run.codeBuddyAuth ? { DSH_CODEBUDDY_AUTH_FILE: run.codeBuddyAuth } : {}),
-    DSH_MEMORY_EVAL_TURN: JSON.stringify({ trace, mock: run.mock, forceCompaction, contextFile, timlReplay, probe: run.mock ? probe : undefined }),
+    DSH_MEMORY_EVAL_TURN: JSON.stringify({ trace, mock: run.mock, forceCompaction, threshold, contextFile, timlReplay, probe: run.mock ? probe : undefined }),
   };
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !Object.hasOwn(overrides, key.toUpperCase())));
   const start = performance.now();
@@ -132,7 +148,20 @@ export async function runTurn(run, { number, session, prompt, forceCompaction, p
     await using err = await open(stderrPath, 'w', 0o600);
     // Files avoid Windows argument-length limits and preserve the final JSON
     // when Harness explicitly exits before a piped stdout write is flushed.
-    const child = spawn(process.execPath, args, {
+    let program = process.execPath;
+    let parameters = args;
+    if (run.launcher) {
+      program = run.launcher;
+      parameters = args.slice(1);
+      if (program.toLowerCase().endsWith('.cmd')) {
+        overrides.DSH_EVAL_COMMAND = program;
+        overrides.DSH_EVAL_PARAMETERS = JSON.stringify(parameters);
+        program = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        parameters = ['-NoProfile', '-NonInteractive', '-Command',
+          '$a = @(ConvertFrom-Json -InputObject $env:DSH_EVAL_PARAMETERS); & $env:DSH_EVAL_COMMAND @a; exit $LASTEXITCODE'];
+      }
+    }
+    const child = spawn(program, parameters, {
       cwd: run.cwd, timeout: run.timeout, windowsHide: true, stdio: [input.fd, out.fd, err.fd],
       env: { ...env, ...overrides },
     });

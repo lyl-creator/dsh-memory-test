@@ -90,6 +90,9 @@ def download_longds(target):
 
 def main(kind, target, count):
     target = Path(target)
+    if kind.startswith(("chat-", "beam-", "halu-", "persona-")):
+        from dialogues import convert
+        return convert(kind, target)
     if kind == "longds-netflix":
         return download_longds(target)
     low, high = map(int, kind.removeprefix("mrcr-").split("-"))

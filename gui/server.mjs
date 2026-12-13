@@ -1,3 +1,5 @@
+import { exportPdf } from './pdf.mjs';
+import { environment, managedHarness } from './harness.mjs';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
@@ -10,19 +12,27 @@ import { parseArgs } from 'node:util';
 import { cacheHitMetrics, summarizeCalls } from '../evaluation/metrics.mjs';
 import { datasetLibrary } from './datasets.mjs';
 import { compareWebRuns } from '../evaluation/web-compare.mjs';
+import { compactionThreshold, judgeId, makePlan } from '../evaluation/plans.mjs';
+import { previewPaper } from '../evaluation/run.mjs';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const entry = join(repository, 'evaluation', 'run.mjs');
 const rescore = join(repository, 'evaluation', 'rescore.mjs');
 const asset = name => new URL(name, import.meta.url);
 const assets = new Map([
+  ['/report.mjs', [asset('report.mjs'), 'text/javascript; charset=utf-8']],
+  ['/service.js', [asset('service.js'), 'text/javascript; charset=utf-8']],
+  ['/setup.html', [asset('setup.html'), 'text/html; charset=utf-8']],
   ['/', [asset('index.html'), 'text/html; charset=utf-8']],
   ['/library.js', [asset('library.js'), 'text/javascript; charset=utf-8']],
+  ['/plans.mjs', [asset('../evaluation/plans.mjs'), 'text/javascript; charset=utf-8']],
   ['/app.js', [asset('app.js'), 'text/javascript; charset=utf-8']],
+  ['/paper.js', [asset('paper.js'), 'text/javascript; charset=utf-8']],
   ['/results.js', [asset('results.js'), 'text/javascript; charset=utf-8']],
+  ['/memory.svg', [asset('memory.svg'), 'image/svg+xml']],
   ['/style.css', [asset('style.css'), 'text/css; charset=utf-8']],
 ]);
-const reports = new Set(['report.md', 'summary.json', 'cases.jsonl', 'calls.jsonl', 'turns.jsonl']);
+const reports = new Set(['report.md', 'summary.json', 'cases.jsonl', 'calls.jsonl', 'turns.jsonl', 'paper.json']);
 const filenames = /^(?:native|full(?:-\d+b)?|bm25|full-context|no-gate|native-compaction)-r\d+\.jsonl$/u;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 
@@ -43,7 +53,7 @@ function integer(value, name, maximum, minimum = 1) {
 export function buildRunArgs(config, output, managed) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('无效的评测参数');
   const { dataset, mode } = config;
-  if ((!managed && !['long-replay', 'timlmembench', 'builtin', 'cases', 'longmemeval'].includes(dataset)) || !['mock', 'live', 'codebuddy', 'web'].includes(mode)) throw new Error('无效的数据集或运行模式');
+  if ((!managed && !['lifecycle', 'long-replay', 'timlmembench', 'builtin', 'cases', 'longmemeval'].includes(dataset)) || !['mock', 'live', 'codebuddy', 'web'].includes(mode)) throw new Error('无效的数据集或运行模式');
   const flags = [entry, '--mode', mode, '--output', output,
     '--limit', integer(config.limit, '用例数', 500), '--repeat', integer(config.repeat, '重复次数', 10)];
   if (mode === 'web') {
@@ -51,10 +61,12 @@ export function buildRunArgs(config, output, managed) {
     field(config.webUrl, 'Harness 启动链接', true);
     if (!['native', 'float', 'full'].includes(config.webGroup)) throw new Error('请选择当前的 Web 组别 A、B 或 C');
     flags.push('--web-group', config.webGroup);
+    const experiment = field(config.experiment, '实验批次');
+    if (experiment) flags.push('--experiment', experiment);
   } else {
     const cli = field(config.cli, 'Harness CLI 路径', true);
     const plugin = field(config.plugin, '插件目录');
-    flags.push('--dsh-cli', resolve(repository, cli));
+    flags.push('--dsh-cli', process.env.DSH_EVAL_PORTABLE === '1' && cli === 'auto' ? cli : resolve(repository, cli));
     if (plugin) flags.push('--plugin-dir', resolve(repository, plugin));
     const modelPath = field(config.modelPath, '学习式 DSH 投影文件');
     if (modelPath) flags.push('--model-path', resolve(repository, modelPath));
@@ -75,9 +87,41 @@ export function buildRunArgs(config, output, managed) {
       flags.push('--groups', names.join(','));
     }
   }
-  if (managed) flags.push('--cases', managed.path, '--dataset-name', managed.label, '--compaction', 'natural');
+  const plan = makePlan(config.probeMode, config.pointCount, config.pointInterval, config.distances);
+  if (plan) {
+    if ((dataset === 'longmemeval' && plan.mode !== 'paper') || config.extraTurns) throw new Error('距离测试需要多轮数据集，不能叠加干扰档位。');
+    flags.push('--probe-mode', plan.mode);
+    if (plan.mode === 'paper') {
+      if (plan.count) flags.push('--paper-count', String(plan.count));
+      if (config.paperId) {
+        if (!/^[0-9a-f]{64}$/u.test(config.paperId)) throw new Error('无效的试卷校验码');
+        flags.push('--paper-id', config.paperId);
+      }
+    } else flags.push('--distances', plan.distances.join(','));
+  }
+  const judge = judgeId(config.judgeModel);
+  if (judge) {
+    if (mode === 'mock') throw new Error('本地模拟不调用独立裁判。');
+    flags.push('--judge-model', judge);
+  }
+  if (managed) flags.push('--cases', managed.path, '--dataset-name', managed.label);
+  if (managed?.switchReplay) {
+    const historyMode = config.historyMode ?? 'recorded';
+    if (mode !== 'web' || !['recorded', 'live'].includes(historyMode)) throw new Error('无效的历史回放方式');
+    if (config.limit > managed.cases) throw new Error('会话数超过此档位可用数量');
+    flags.push('--history-mode', historyMode);
+  } else if (config.historyMode !== undefined) throw new Error('该数据集不支持更改回放方式');
   if (dataset === 'timlmembench') flags.push('--timlmembench', join(repository, 'data', 'timlmembench-zh'));
   if (dataset === 'long-replay') flags.push('--long-replay');
+  if (dataset === 'lifecycle') {
+    flags.push('--cases', join(repository, 'evaluation', 'fixtures', 'lifecycle.jsonl'), '--dataset-name', '记忆诊断');
+  }
+  if (config.extraTurns) {
+    if (!['builtin', 'lifecycle', 'long-replay'].includes(dataset) || !['10', '10,30'].includes(config.extraTurns)) {
+      throw new Error('无效的干扰轮次设置');
+    }
+    flags.push('--extra-turns', config.extraTurns);
+  }
   if (dataset === 'cases' || dataset === 'longmemeval') {
     const path = resolve(repository, field(config.dataPath, '数据文件路径', true));
     flags.push(dataset === 'longmemeval' ? '--longmemeval' : '--cases', path);
@@ -86,9 +130,15 @@ export function buildRunArgs(config, output, managed) {
     if (!['rules', 'utterances'].includes(config.preload)) throw new Error('无效的预置方式');
     flags.push('--preload', config.preload);
     if (config.abstention === true) flags.push('--include-abstention');
-  } else if (!managed && config.compaction !== undefined) {
-    if (!['fixed', 'natural'].includes(config.compaction)) throw new Error('无效的压缩方式');
-    flags.push('--compaction', config.compaction);
+    if (config.compactionThreshold !== undefined) throw new Error('单轮预置历史不支持多轮压缩阈值。');
+  } else {
+    const threshold = compactionThreshold(config.compactionThreshold);
+    const policy = config.compaction ?? 'natural';
+    if (!['fixed', 'natural'].includes(policy) || (policy === 'fixed' && (managed || threshold))) {
+      throw new Error('请单独选择原生策略、额外压缩阈值或固定评分点压缩。');
+    }
+    flags.push('--compaction', policy);
+    if (threshold) flags.push('--compaction-threshold', String(threshold));
   }
   if (mode !== 'web' && dataset !== 'longmemeval' && config.extraction) {
     if (!['rules', 'model'].includes(config.extraction)) throw new Error('无效的记忆抽取方式');
@@ -123,7 +173,7 @@ function startRun(runs, id, output, args, webUrl) {
   const run = { id, output, status: 'running', log: '', done: 0, total: 0 };
   runs.set(id, run);
   const env = webUrl ? { ...process.env, DSH_WEB_START_URL: webUrl } : process.env;
-  const child = spawn(process.execPath, args, { cwd: repository, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env });
+  const child = spawn(process.execPath, process.versions.bun ? ['--no-env-file', '--no-install', ...args] : args, { cwd: repository, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env });
   const receive = chunk => {
     const key = process.env.DEEPSEEK_API_KEY;
     run.log = (run.log + (key ? chunk.replaceAll(key, '[redacted]') : chunk)).slice(-12000);
@@ -131,6 +181,9 @@ function startRun(runs, id, output, args, webUrl) {
     if (scoring) run.scoring = scoring.slice(1).map(Number);
     const progress = [...run.log.matchAll(/^(\d+)\/(\d+)\s.+$/gmu)].at(-1);
     if (progress) [run.done, run.total] = progress.slice(1).map(Number);
+    const turn = [...run.log.matchAll(/^([\w-]+) \S+ · (\d+)\/(\d+) turns$/gmu)].at(-1);
+    run.turn = turn && (!progress || turn.index > progress.index)
+      ? { variant: turn[1], done: Number(turn[2]), total: Number(turn[3]) } : null;
   };
   child.stdout.setEncoding('utf8').on('data', receive);
   child.stderr.setEncoding('utf8').on('data', receive);
@@ -164,8 +217,12 @@ async function listReports(root) {
       const state = await readRunState(output);
       return state && { id: item.name, startedAt: state.startedAt, status: state.status };
     }
-    const { startedAt, dataset, datasetName, protocol, mode, variants } = summary;
-    return { id: item.name, startedAt, dataset, datasetName, protocol, mode, variants: variants?.map(({ id }) => ({ id })) };
+    const { startedAt, dataset, datasetName, protocol, mode, variants, experiment, historicalAssistant } = summary;
+    return { id: item.name, startedAt, dataset, datasetName, protocol, mode, experiment, historicalAssistant,
+      compaction: summary.compaction, compactionThreshold: summary.compactionThreshold,
+      probePlan: summary.probePlan, judgeModel: summary.judgeModel, paper: summary.paper,
+      status: summary.groups.some(group => group.valid < group.runs) ? 'failed' : 'completed',
+      variants: variants?.map(({ id }) => ({ id })) };
   }));
   return entries.filter(Boolean).sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
 }
@@ -203,7 +260,7 @@ async function restoreCacheMetrics(root, output, summary) {
     ? { ...group, ...cacheHitMetrics(byGroup.get(group.id) ?? []) } : group) };
 }
 
-async function judgementPage(root, output, summary, url) {
+async function judgementPage(root, output, summary, url, size = 16) {
   const ownCases = await lstat(join(output, 'cases.jsonl')).then(file => file.isFile()).catch(() => false);
   const dirs = summary.webSources && !ownCases
     ? summary.webSources.map(({ output: source }) => resolve(source))
@@ -211,7 +268,6 @@ async function judgementPage(root, output, summary, url) {
     : [output];
   const page = Math.max(0, Math.floor(Number(url.searchParams.get('page')) || 0));
   const filter = url.searchParams.get('decision');
-  const size = 16;
   const items = [];
   let total = 0;
   for (const directory of dirs) {
@@ -226,9 +282,11 @@ async function judgementPage(root, output, summary, url) {
         if (filter && filter !== (filter === 'refused' ? decision : bucket)) continue;
         if (total >= page * size && items.length < size) {
           const { caseId, sourceId, category, variant, repetition, turn, question, answer, expected,
-            staleValues, abstentionExpected, error, correct, judgement } = row;
+            staleValues, testsStale, abstentionExpected, error, correct, judgement,
+            conversationId, evidence, evidenceUnlocated, recentDistance, delay, compactedEvidence, probe, timing } = row;
           items.push({ caseId, sourceId, category, variant, repetition, turn, question, answer, expected,
-            staleValues, abstentionExpected, error, correct, judgement, decision });
+            staleValues, testsStale, abstentionExpected, error, correct, judgement, decision,
+            conversationId, evidence, evidenceUnlocated, recentDistance, delay, compactedEvidence, probe, timing });
         }
         total++;
       }
@@ -240,13 +298,15 @@ async function judgementPage(root, output, summary, url) {
 }
 
 export function createEvaluationServer({ outputRoot = join(repository, 'data', 'gui-runs'),
-  datasetRoot = join(repository, 'data', 'datasets') } = {}) {
+  datasetRoot = join(repository, 'data', 'datasets'), paperRoot = join(outputRoot, '..', 'papers') } = {}) {
+  const harness = managedHarness(repository, outputRoot);
   const runs = new Map();
   const library = datasetLibrary(repository, datasetRoot);
-  let deleting = false;
+  let maintenanceBusy = false;
+  let exporting = false;
   const running = () => [...runs.values()].some(run => run.status === 'running');
   const server = createServer(async (request, response) => {
-    response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Cache-Control', 'no-store');
     const address = server.address();
@@ -260,11 +320,31 @@ export function createEvaluationServer({ outputRoot = join(repository, 'data', '
     }
     if (url.origin !== origin) return json(response, 403, { error: '无效的访问来源' });
     try {
-      if (request.method === 'GET' && assets.has(url.pathname)) {
+      if (request.method === 'GET' && assets.has(url.pathname)
+        && !(process.env.DSH_EVAL_PORTABLE === '1' && url.pathname === '/setup.html')) {
         const [file, contentType] = assets.get(url.pathname);
-        const content = await readFile(file);
+        let content = await readFile(file);
+        if (url.pathname === '/' && process.env.DSH_EVAL_PORTABLE === '1') {
+          content = content.toString().replace('<html ', '<html data-portable="true" ')
+            .replace('data/eval-harness/node_modules/@deepseek-ai/dsh/lib/bin.js', 'auto')
+            .replace('Harness CLI 路径', '外部 Harness · auto 自动查找或填写 lib/bin.js')
+            .replace('本地试跑', '离线演示').replace('模拟模型 · 无需登录', '不调用 Harness 或模型');
+        }
         response.writeHead(200, { 'Content-Type': contentType });
         return response.end(content);
+      }
+      if (request.method === 'GET' && url.pathname === '/api/environment') {
+        return json(response, 200, await environment());
+      }
+      const service = () => ({ ...harness.status(), busy: running() || maintenanceBusy });
+      if (request.method === 'GET' && url.pathname === '/api/harness') return json(response, 200, service());
+      if (request.method === 'POST' && /^\/api\/harness\/(start|stop|open)$/u.test(url.pathname)) {
+        if (request.headers.origin !== origin) return json(response, 403, { error: '请从本机页面管理 DSH' });
+        if (url.pathname.endsWith('/open')) await harness.open();
+        else if (running() || maintenanceBusy) return json(response, 409, { error: '请等待当前任务结束' });
+        else if (url.pathname.endsWith('/start')) harness.start();
+        else harness.stop();
+        return json(response, 200, service());
       }
       if (request.method === 'GET' && url.pathname === '/api/datasets') {
         return json(response, 200, { items: await library.list(), replayCommand: library.command });
@@ -279,22 +359,42 @@ export function createEvaluationServer({ outputRoot = join(repository, 'data', '
           void library.download(dataset);
           return json(response, 202, { accepted: true });
         }
-        if (running() || deleting || library.busy(dataset)) return json(response, 409, { error: '请等待下载或评测结束' });
-        deleting = true;
+        if (running() || maintenanceBusy || library.busy(dataset)) return json(response, 409, { error: '请等待下载或评测结束' });
+        maintenanceBusy = true;
         try {
           await library.remove(dataset);
           return json(response, 200, { deleted: true });
         } finally {
-          deleting = false;
+          maintenanceBusy = false;
+        }
+      }
+      const pdf = /^\/api\/runs\/([^/]+)\/pdf$/u.exec(url.pathname);
+      if (request.method === 'POST' && pdf && uuid.test(pdf[1])) {
+        if (request.headers.origin !== origin) return json(response, 403, { error: '请从本机页面导出 PDF' });
+        if (exporting || maintenanceBusy || runs.get(pdf[1])?.status === 'running') {
+          return json(response, 409, { error: '请等待当前任务结束再导出。' });
+        }
+        exporting = true;
+        try {
+          const output = join(outputRoot, pdf[1]);
+          const summary = await readSummary(output);
+          if (!summary?.groups?.length) return json(response, 404, { error: '未找到可导出的评测结果。' });
+          const rows = await judgementPage(outputRoot, output, summary, new URL(origin), 150);
+          const data = await exportPdf(summary, rows);
+          response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="DSH-report.pdf"' });
+          return response.end(data);
+        } finally {
+          exporting = false;
         }
       }
       const recordMatch = /^\/api\/runs\/([^/]+)$/u.exec(url.pathname);
       if (request.method === 'DELETE' && recordMatch && uuid.test(recordMatch[1])) {
         if (request.headers.origin !== origin) return json(response, 403, { error: '请从本机评测页面删除记录' });
-        if (running() || deleting) return json(response, 409, { error: '请等待评测结束' });
+        if (running() || maintenanceBusy) return json(response, 409, { error: '请等待评测结束' });
+        if (exporting) return json(response, 409, { error: '请等待报告导出完成。' });
         const id = recordMatch[1];
         const output = join(outputRoot, id);
-        deleting = true;
+        maintenanceBusy = true;
         try {
           const owned = await lstat(output).then(file => file.isDirectory()).catch(() => false);
           if (!owned || (!runs.has(id) && !await readSummary(output) && !await readRunState(output))) {
@@ -305,16 +405,16 @@ export function createEvaluationServer({ outputRoot = join(repository, 'data', '
           runs.delete(id);
           return json(response, 200, { deleted: true });
         } finally {
-          deleting = false;
+          maintenanceBusy = false;
         }
       }
       if (request.method === 'GET' && url.pathname === '/api/runs') {
         return json(response, 200, { items: await listReports(outputRoot) });
       }
-      if (request.method === 'POST' && url.pathname === '/api/runs') {
+      if (request.method === 'POST' && ['/api/runs', '/api/paper'].includes(url.pathname)) {
         if (request.headers.origin !== origin) return json(response, 403, { error: '请从本机评测页面发起运行' });
         const config = await readParameters(request);
-        if (running() || deleting) return json(response, 409, { error: '已有评测在运行' });
+        if (running() || maintenanceBusy) return json(response, 409, { error: '已有评测在运行' });
         const id = randomUUID();
         const output = join(outputRoot, id);
         const item = library.dataset(config.dataset);
@@ -322,27 +422,49 @@ export function createEvaluationServer({ outputRoot = join(repository, 'data', '
         if (item && item.id !== 'timlmembench') {
           if (config.mode !== 'web') throw new Error('此数据集通过 Harness Web 回放');
           if (!await library.installed(item.id)) throw new Error('请先在数据集库下载此数据集');
-          managed = { label: item.label, path: library.local(item.id) };
+          managed = { ...item, path: library.local(item.id) };
+          if (item.switchReplay) {
+            const info = JSON.parse(await readFile(join(managed.path, '..', 'info.json'), 'utf8'));
+            managed.cases = info.cases;
+          }
         }
-        if (running() || deleting || (item && library.busy(item.id))) {
+        if (running() || maintenanceBusy || (item && library.busy(item.id))) {
           return json(response, 409, { error: '请等待下载、删除或评测结束' });
         }
-        const args = buildRunArgs(config, output, managed);
+        const preview = url.pathname === '/api/paper';
+        if (!preview && config.mode === 'web' && !config.webUrl?.trim()) config.webUrl = harness.link();
+        const demo = !preview && process.env.DSH_EVAL_PORTABLE === '1' && config.demo === true;
+        const settings = demo ? { mode: 'mock', dataset: 'builtin', limit: 1, repeat: 1, groups: 'native', cli: 'auto' } : preview ? {
+          dataset: config.dataset, dataPath: config.dataPath, limit: config.limit, repeat: 1,
+          mode: managed ? 'web' : 'mock', cli: 'unused', webUrl: 'preview', webGroup: 'native',
+          historyMode: config.historyMode, probeMode: 'paper', pointCount: config.pointCount,
+          preload: 'utterances', abstention: config.abstention,
+        } : config;
+        const args = buildRunArgs(settings, output, managed);
+        if (demo) args.push('--offline-demo');
+        if (settings.probeMode === 'paper') args.push('--paper-root', paperRoot);
+        if (preview) {
+          maintenanceBusy = true;
+          try { return json(response, 200, await previewPaper(args.slice(1))); }
+          finally { maintenanceBusy = false; }
+        }
         startRun(runs, id, output, args, config.mode === 'web' ? config.webUrl.trim() : undefined);
         return json(response, 202, { id });
       }
       if (request.method === 'POST' && url.pathname === '/api/rescore') {
         if (request.headers.origin !== origin) return json(response, 403, { error: '请从本机评测页面发起重新评分' });
-        if (running() || deleting) return json(response, 409, { error: '已有评测在运行' });
+        if (running() || maintenanceBusy) return json(response, 409, { error: '已有评测在运行' });
         const config = await readParameters(request);
         if (!uuid.test(config?.id ?? '')) throw new Error('请选择已完成的评测');
         const source = join(outputRoot, config.id);
         const saved = await readSummary(source);
         if (!saved || saved.webSources) throw new Error('请选择可重新评分的单次运行。');
-        const webUrl = field(config.webUrl, 'Harness 启动链接', saved.mode !== 'mock');
+        const webUrl = saved.mode === 'mock' ? '' : field(config.webUrl?.trim() || harness.link(), 'Harness 启动链接', true);
+        if (running() || maintenanceBusy) return json(response, 409, { error: '已有评测在运行' });
         const id = randomUUID();
         const output = join(outputRoot, id);
-        startRun(runs, id, output, [rescore, source, output], webUrl);
+        const judge = saved.mode === 'mock' ? '' : judgeId(config.judgeModel ?? saved.judgeModel);
+        startRun(runs, id, output, [rescore, source, output, judge ?? ''], webUrl);
         return json(response, 202, { id });
       }
       if (request.method === 'POST' && url.pathname === '/api/compare-web') {
@@ -351,7 +473,13 @@ export function createEvaluationServer({ outputRoot = join(repository, 'data', '
         if (typeof selected !== 'string' || !uuid.test(selected)) throw new Error('请选择已完成的 Web 评测');
         const id = randomUUID();
         const output = join(outputRoot, id);
-        await compareWebRuns(outputRoot, join(outputRoot, selected), output);
+        if (running() || maintenanceBusy) return json(response, 409, { error: '请等待当前任务结束' });
+        maintenanceBusy = true;
+        try {
+          await compareWebRuns(outputRoot, join(outputRoot, selected), output);
+        } finally {
+          maintenanceBusy = false;
+        }
         runs.set(id, { id, output, status: 'completed', log: '', done: 0, total: 0 });
         return json(response, 201, { id });
       }
@@ -391,6 +519,7 @@ export function createEvaluationServer({ outputRoot = join(repository, 'data', '
       response.end();
     }
   });
+  server.once('close', () => harness.stop());
   return server;
 }
 

@@ -1,6 +1,8 @@
-export function setupLibrary({ dataset, mode, request, onSelection }) {
+export function setupLibrary({ dataset, mode, request, onSelection, onRefresh }) {
   const el = id => document.getElementById(id);
+  const family = el('library-family');
   const picker = el('library-dataset');
+  const scale = el('dataset-scale');
   const install = el('library-install');
   const select = el('library-select');
   const remove = el('library-remove');
@@ -15,14 +17,38 @@ export function setupLibrary({ dataset, mode, request, onSelection }) {
     error.hidden = !message;
   }
 
+  const group = row => row.family ?? row.label;
+  function pickFamily(chosen) {
+    const rows = items.filter(row => group(row) === family.value);
+    picker.replaceChildren(...rows.map(row => new Option((row.scale ?? row.label)
+      + (row.ready ? ' · 已下载' : row.status === 'downloading' ? ' · 下载中' : ''), row.id)));
+    if (rows.some(row => row.id === chosen)) picker.value = chosen;
+    el('library-scales').hidden = rows.length < 2;
+    render();
+    showError(item(picker.value)?.error ?? '');
+  }
+
+  function syncScale() {
+    const current = item(dataset.value);
+    el('scale-fields').hidden = !current?.family;
+    if (!current?.family) return;
+    scale.replaceChildren(...items.filter(row => row.family === current.family && row.ready)
+      .map(row => new Option(row.scale, row.id)));
+    scale.value = current.id;
+  }
+
   function render() {
     const current = item(picker.value);
     el('library-info').hidden = !current;
     if (!current) return;
     const downloading = current.status === 'downloading';
     el('library-description').textContent = current.description;
-    el('library-state').textContent = downloading ? '下载中…'
+    const lengths = current.lengths;
+    const range = lengths?.length ? [...new Set([Math.min(...lengths), Math.max(...lengths)])]
+      .map(n => n.toLocaleString()).join('–') : '';
+    el('library-state').textContent = downloading ? '下载并整理对话中，可关闭此窗口…'
       : current.ready ? '已下载' + (current.cases ? ' · ' + current.cases + ' 段会话' : '')
+        + (range ? ' · 每段 ' + range + ' 轮历史' : '')
         : current.status === 'error' ? '下载失败' : '未下载';
     el('library-source').href = current.source;
     install.hidden = current.ready;
@@ -38,21 +64,27 @@ export function setupLibrary({ dataset, mode, request, onSelection }) {
       const chosen = picker.value;
       const selected = dataset.value;
       items = result.items;
-      picker.replaceChildren(...items.map(row => new Option(row.label + (row.ready ? ' · 已下载' : ''), row.id)));
-      if (item(chosen)) picker.value = chosen;
-      const existing = new Map([...dataset.querySelectorAll('[data-managed]')].map(option => [option.value, option]));
-      for (const row of items) {
-        if (!row.ready) existing.get(row.id)?.remove();
-        else if (row.id !== 'timlmembench' && !existing.has(row.id)) {
-          const option = new Option(row.label, row.id);
-          option.dataset.managed = 'true';
-          option.disabled = mode.value !== 'web';
-          dataset.add(option);
-        }
+      const families = [...new Set(items.map(group))];
+      family.replaceChildren(...families.map(name => new Option(name, name)));
+      if (item(chosen)) family.value = group(item(chosen));
+      pickFamily(chosen);
+      const previous = new Map([...dataset.querySelectorAll('[data-managed]')].map(opt => [opt.dataset.managed, opt.value]));
+      dataset.querySelectorAll('[data-managed]').forEach(option => option.remove());
+      for (const name of families) {
+        const available = items.filter(row => row.ready && group(row) === name && row.id !== 'timlmembench');
+        if (!available.length) continue;
+        const current = available.find(row => row.id === previous.get(name)) ?? available[0];
+        const option = new Option(name, current.id);
+        option.dataset.managed = name;
+        option.disabled = mode.value !== 'web';
+        dataset.add(option);
+        if (previous.get(name) === selected) dataset.value = current.id;
       }
+      syncScale();
       el('replay-launch').value = result.replayCommand;
       if (selected !== dataset.value) onSelection();
       render();
+      onRefresh();
       showError(item(picker.value)?.error ?? '');
       if (items.some(row => row.status === 'downloading')) refreshing = setTimeout(refresh, 900);
     } catch (failure) {
@@ -75,6 +107,11 @@ export function setupLibrary({ dataset, mode, request, onSelection }) {
       render();
     }
   }
+  family.addEventListener('change', () => pickFamily());
+  scale.addEventListener('change', () => {
+    dataset.selectedOptions[0].value = scale.value;
+    onSelection();
+  });
   picker.addEventListener('change', () => {
     render();
     showError(item(picker.value)?.error ?? '');
@@ -86,15 +123,26 @@ export function setupLibrary({ dataset, mode, request, onSelection }) {
   select.addEventListener('click', () => {
     if (picker.value !== 'timlmembench') {
       mode.value = 'web';
-      dataset.querySelector('[value="' + picker.value + '"]').disabled = false;
+      const option = [...dataset.options].find(opt => opt.dataset.managed === family.value);
+      option.disabled = false;
+      option.value = picker.value;
+      el('historyMode').value = 'recorded';
     }
     dataset.value = picker.value;
     onSelection();
-    if (item(picker.value).exactReplay) el('replay-launch').focus();
+    el('dataset-library').close();
+    if (item(picker.value).switchReplay) scale.focus();
+    else if (item(picker.value).exactReplay) el(el('service-start').disabled ? 'service-open' : 'service-start').focus();
     else dataset.focus();
   });
-  el('dataset-library').addEventListener('toggle', () => {
-    if (el('dataset-library').open) void refresh();
+  el('more-scales').onclick = () => {
+    family.value = group(item(dataset.value));
+    pickFamily(dataset.value);
+    el('open-library').click();
+  };
+  el('open-library').addEventListener('click', () => {
+    el('dataset-library').showModal();
+    void refresh();
   });
   el('copy-replay').addEventListener('click', async () => {
     const input = el('replay-launch');
@@ -109,5 +157,5 @@ export function setupLibrary({ dataset, mode, request, onSelection }) {
     }
   });
   void refresh();
-  return { item };
+  return { item, syncScale };
 }

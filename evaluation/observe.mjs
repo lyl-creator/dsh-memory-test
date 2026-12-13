@@ -116,6 +116,9 @@ export function apply(ctx) {
     if (event.type === 'user/message' && event.data.source.kind === 'user') {
       record({ type: 'user', seq: event.seq, session: session.id });
     }
+    if (event.type === 'request/context' && event.data.contextWindow) {
+      record({ type: event.type, contextWindow: event.data.contextWindow, session: session.id, at: now() });
+    }
     if (event.type === 'compaction/start') compactionStarts.set(event.data.compactionId, now());
     if (event.type === 'compaction/summary') {
       record({
@@ -136,13 +139,29 @@ export function apply(ctx) {
     record({
       type: 'recall', searched: decision.searched, failed: decision.failed === true,
       search: decision.search,
-      candidates: decision.candidates.map(({ session, seq }) => ({ session, seq })),
+      candidates: decision.candidates?.map(({ session, seq }) => ({ session, seq })),
     });
   });
   ctx.on('semantic-memory/write', (session, measurements) => {
     if (session === rootSession) record({ type: 'memory-write', at: now(), ...measurements });
   });
 
+  if (options.threshold) {
+    ctx.on('agent/pre-step', async ({ agent, signal, step }, next) => {
+      const session = agent.session;
+      if (session === rootSession && step === 1) {
+        const tokens = ctx.tokenMeter.measure(session).totalTokens;
+        record({ type: 'pressure-check', session: session.id, tokens, threshold: options.threshold });
+        if (tokens >= options.threshold) {
+          const nodes = session.surface.nodes;
+          const start = session.eventAt(nodes[0]).type === 'system/message' ? 1 : 0;
+          if (start >= nodes.length - 1) throw new Error('达到压缩阈值，但没有可压缩的历史。');
+          await ctx.compaction.compactRegion(nodes[start], nodes.at(-2), agent, signal);
+        }
+      }
+      return next();
+    }, { prepend: true });
+  }
   if (options.forceCompaction) {
     ctx.on('agent/pre-step', async ({ agent, signal, step }, next) => {
       const [, ...history] = agent.session.surface.nodes;

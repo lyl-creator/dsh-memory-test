@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { configureRun, findCodeBuddy, runTurn, stageHarness } from './harness.mjs';
 import { observeProbe, summarizeCalls, summary, timing } from './metrics.mjs';
-import { gradeLocally, gradeRows, judgingModels, scoringVersion } from './scoring.mjs';
+import { gradeRows, judgingModels, scoringVersion } from './scoring.mjs';
+import { compactionThreshold, judgeId, makePlan } from './plans.mjs';
+import { planCases } from './probes.mjs';
+import { preparePaper } from './paper.mjs';
+import { independentJudge } from './judge.mjs';
 import { renderReport } from './report.mjs';
 import { loadTimlReplay, TIML_REVISION } from './timlmembench.mjs';
 import { connectWeb } from './web.mjs';
@@ -53,7 +57,9 @@ export function readCases(contents) {
       if (!check) continue;
       if (!string(check.category ?? test.category) || !strings(check.expected) || !check.expected.length
           || !strings(check.stale ?? []) || typeof check.needsMemory !== 'boolean' || !Array.isArray(check.evidenceTurns)
-          || (check.scoring !== undefined && check.scoring !== 'verbatim')
+          || (check.scoring !== undefined && !['verbatim', 'choice'].includes(check.scoring))
+          || (check.scoring === 'choice' && (check.expected.length !== 1 || !/^\([a-d]\)$/u.test(check.expected[0])))
+          || (check.evidenceUnlocated !== undefined && (check.evidenceUnlocated !== true || check.evidenceTurns.length))
           || (check.staleMatch !== undefined && check.staleMatch !== 'span')
           || (check.abstention !== undefined && typeof check.abstention !== 'boolean')
           || (check.currentState !== undefined && typeof check.currentState !== 'boolean')
@@ -61,7 +67,7 @@ export function readCases(contents) {
           || (check.compact === true && position === 0)
           || check.evidenceTurns.some(turn => !Number.isInteger(turn) || turn < 1 || turn > position)
           || new Set(check.evidenceTurns).size !== check.evidenceTurns.length
-          || (check.needsMemory && !check.evidenceTurns.length)) {
+          || (check.needsMemory && !check.evidenceTurns.length && !check.evidenceUnlocated)) {
         throw new Error('Invalid check at turn ' + (position + 1) + ' in ' + test.id);
       }
     }
@@ -72,19 +78,28 @@ export function readCases(contents) {
   return cases;
 }
 
-function argumentsForRun() {
-  const { values } = parseArgs({ options: {
+function argumentsForRun(args, preview = false) {
+  const { values } = parseArgs({ args, options: {
     help: { type: 'boolean', short: 'h' },
+    'offline-demo': { type: 'boolean' },
     'dsh-cli': { type: 'string' },
     'plugin-dir': { type: 'string' },
     mode: { type: 'string', default: 'mock' },
     provider: { type: 'string' },
     'harness-home': { type: 'string' },
     'web-group': { type: 'string' },
+    experiment: { type: 'string' },
     model: { type: 'string' },
     reasoning: { type: 'string' },
     cases: { type: 'string' },
     'dataset-name': { type: 'string' },
+    'history-mode': { type: 'string' },
+    'probe-mode': { type: 'string' },
+    'paper-count': { type: 'string' },
+    'paper-id': { type: 'string' },
+    'paper-root': { type: 'string' },
+    distances: { type: 'string' },
+    'judge-model': { type: 'string' },
     longmemeval: { type: 'string' },
     'long-replay': { type: 'boolean' },
     timlmembench: { type: 'string' },
@@ -94,7 +109,8 @@ function argumentsForRun() {
     groups: { type: 'string' },
     budgets: { type: 'string' },
     'extra-turns': { type: 'string' },
-    compaction: { type: 'string', default: 'fixed' },
+    compaction: { type: 'string' },
+    'compaction-threshold': { type: 'string' },
     repeat: { type: 'string', default: '1' },
     limit: { type: 'string' },
     timeout: { type: 'string', default: '120000' },
@@ -111,12 +127,21 @@ function argumentsForRun() {
   LongMemEval additionally supports full-context,bm25 groups.
   --cases PATH | --long-replay | --timlmembench CACHE_DIR
   --limit N  --repeat N  --compaction fixed|natural  --extra-turns N,N
+  --compaction-threshold 32768|65536|131072  (additional pre-turn trigger for natural replay)
+  --history-mode recorded|live  (Harness Web with paired history)
+  --probe-mode semantic|scheduled|delayed --distances 10,50,100  --judge-model [provider/]model
+  --probe-mode paper [--paper-count N] [--paper-id SHA256] [--paper-root DIR]
   --harness-home PATH  (CodeBuddy existing login)
-  --mode web --web-group native|float|full  (read DSH_WEB_START_URL)
+  --mode web --web-group native|float|full [--experiment NAME]  (read DSH_WEB_START_URL)
   --provider ROUTE  --model ID  --reasoning EFFORT  --timeout MS
   --hash-bits 64|128|256  --model-path PATH  --extraction rules|model
   --context-bytes N  --budgets N,N  --top-k N`);
     return null;
+  }
+  const threshold = compactionThreshold(values['compaction-threshold']);
+  values.compaction ??= threshold ? 'natural' : 'fixed';
+  if (threshold && (values.compaction !== 'natural' || values.longmemeval)) {
+    throw new Error('额外压缩阈值仅适用于多轮对话，不能与按评分点强制压缩同时使用。');
   }
   const extraction = values.extraction ?? (values.timlmembench ? 'model' : 'rules');
   const web = values.mode === 'web';
@@ -137,8 +162,23 @@ function argumentsForRun() {
       .some(key => values[key] !== undefined))) {
     throw new Error('Harness Web 模式只按客户端当前状态回放。请选择多轮数据集和一个 Web 组别。');
   }
+  const historyMode = values['history-mode'];
+  const paper = values['probe-mode'] === 'paper';
+  if (!paper && ['paper-count','paper-id','paper-root'].some(key => values[key] !== undefined)) throw new Error('请先选择原文试卷模式');
+  const probePlan = makePlan(values['probe-mode'], values['paper-count'] == null ? null : Number(values['paper-count']), undefined, values.distances);
+  if ((probePlan && ((longmemeval && !paper) || values['extra-turns'])) || (!probePlan && values.distances)) {
+    throw new Error('距离测试需要多轮数据集，不能同时添加额外干扰档位。');
+  }
+  const judgeModel = judgeId(values['judge-model']);
+  if (judgeModel && values.mode === 'mock') throw new Error('本地模拟不调用独立裁判。');
+  if (historyMode !== undefined && (!web || !values.cases || !['recorded', 'live'].includes(historyMode))) {
+    throw new Error('历史回放方式仅适用于 Harness Web 的配对对话。');
+  }
   const webGroup = values['web-group'] ?? 'native';
-  if (web && (!process.env.DSH_WEB_START_URL || !['native', 'float', 'full'].includes(webGroup))) {
+  if (values.experiment && (!web || !/^[\p{L}\p{N}_. -]{1,48}$/u.test(values.experiment))) {
+    throw new Error('实验批次限 48 个字，仅支持文字、数字、空格、点、下划线和短横线。');
+  }
+  if (web && ((!preview && !process.env.DSH_WEB_START_URL) || !['native', 'float', 'full'].includes(webGroup))) {
     throw new Error('请提供 Harness Web 启动链接和有效组别 A、B 或 C');
   }
   const preload = values.preload ?? (longmemeval ? 'utterances' : 'rules');
@@ -182,13 +222,14 @@ function argumentsForRun() {
   }
   return {
     web, harnessHome: resolve(values['harness-home'] ?? process.env.DSH_HOME ?? join(homedir(), '.dsh')),
-    executable: values['dsh-cli'], pluginDirectory, variants, mode: values.mode, provider,
+    demo: values['offline-demo'], executable: values['dsh-cli'], pluginDirectory, variants, mode: values.mode, provider,
     model: values.model ?? 'fixture', reasoningEffort: values.reasoning,
     cases: resolve(values.longmemeval ?? values.timlmembench ?? values.cases ?? (values['long-replay'] ? longReplayCases : defaultCases)),
-    datasetName: values['dataset-name'],
+    datasetName: values['dataset-name'], experiment: values.experiment?.trim(), historyMode, probePlan, judgeModel,
+    paperRoot: resolve(values['paper-root'] ?? 'data/papers'), paperId: values['paper-id'],
     longmemeval, timlmembench: Boolean(values.timlmembench), preload, includeAbstention: values['include-abstention'] === true,
     output: resolve(values.output ?? `data/evaluation-${Date.now()}`),
-    compaction: values.compaction, repeat: int(values.repeat, '--repeat', 1, 100),
+    compaction: values.compaction, compactionThreshold: threshold, repeat: int(values.repeat, '--repeat', 1, 100),
     extraTurns: [...new Set(values['extra-turns']?.split(',').map(value => int(value, '--extra-turns', 1, 500)) ?? [])],
     limit: values.limit === undefined ? undefined : int(values.limit, '--limit', 1, 100000),
     timeout: int(values.timeout, '--timeout', 1000, 900000),
@@ -229,18 +270,22 @@ export function readingForCheck(check, category, question, turns) {
     question, expected: check.expected, staleValues: check.stale ?? [],
     testsStale: check.currentState === true && Boolean(check.stale?.length),
     abstentionExpected: check.abstention ?? ['无证据拒答', 'abstention'].includes(category),
-    scoring: check.scoring,
-    scoringEvidence: check.evidenceTurns.map(number => turns[number - 1].text),
+    scoring: check.scoring, staleMatch: check.staleMatch, criteria: check.criteria, paperOrigin: check.paperOrigin,
+    evidenceUnlocated: check.evidenceUnlocated,
+    scoringEvidence: check.evidenceTurns.map(number => {
+      const { text, assistant } = turns[number - 1];
+      return assistant ? { user: text, assistant } : text;
+    }),
   };
 }
 
-async function runCase(harness, root, config, variant, test, repetition) {
+export async function runCase(harness, root, config, variant, test, repetition) {
   const identity = { conversationId: test.id, variant: variant.id, repetition };
   if (test.assets.length) {
     await mkdir(root, { recursive: true });
     await Promise.all(test.assets.map(name => copyFile(join(dirname(config.cases), name), join(root, name))));
   }
-  const run = config.web ? await harness.create(root, variant.id, test.id) : await configureRun(harness, root, variant, config);
+  const run = config.demo ? {} : config.web ? await harness.create(root, variant.id, test.id) : await configureRun(harness, root, variant, config);
   const records = [];
   const calls = [];
   const questions = [];
@@ -258,10 +303,14 @@ async function runCase(harness, root, config, variant, test, repetition) {
     const forceCompaction = config.compaction === 'fixed'
       && (check?.compact ?? (!scheduledCompaction && check?.needsMemory === true));
     scheduledCompaction ||= forceCompaction;
-    const turn = error ? null : config.web ? await harness.turn(run, {
-      prompt, forceCompaction, timeout: config.timeout, assistant,
+    const turn = error ? null : config.demo ? {
+      session: 'demo', answer: check ? check.expected.find(value => test.turns.slice(0, index)
+        .some(item => item.text.includes(value))) ?? '未知' : '已记录',
+      records: [{ type: 'user', seq: number, session: 'demo' }, { type: 'call', purpose: 'conversation', model: 'demo' }],
+    } : config.web ? await harness.turn(run, {
+      prompt, forceCompaction, timeout: config.timeout, assistant, threshold: config.compactionThreshold,
     }) : await runTurn(run, {
-      number, session, prompt, forceCompaction,
+      number, session, prompt, forceCompaction, threshold: config.compactionThreshold,
       probe: check ? { expected: check.expected, standalone: !check.needsMemory } : undefined,
       timlReplay: config.timlmembench,
     });
@@ -278,6 +327,18 @@ async function runCase(harness, root, config, variant, test, repetition) {
       if (!error && (turn.error || !trace.some(row => row.type === 'call' && row.purpose === 'conversation'))) {
         error = 'Turn ' + number + ': ' + (turn.error ?? 'conversation call was not observed');
       }
+      if (config.compactionThreshold && !error) {
+        const check = trace.find(e => e.type === 'pressure-check');
+        if (!Number.isSafeInteger(check?.tokens) || check.tokens < 0 || check.threshold !== config.compactionThreshold) {
+          error = '第 ' + number + ' 轮缺少有效的上下文压力读数，已停止本段评测。';
+        } else if (check.tokens >= check.threshold) {
+          if (!elapsed.length || trace.some(e => e.type === 'compaction-error')) {
+            error = '第 ' + number + ' 轮达到额外阈值，但未确认压缩成功。';
+          } else {
+            console.log('第 ' + number + ' 轮前上下文估算 ' + check.tokens + ' Token，达到 ' + check.threshold + '，已压缩。');
+          }
+        }
+      }
       const user = trace.find(row => row.type === 'user');
       if (user) userEvents.set(number, { session: user.session, seq: user.seq, turn: number });
       calls.push(...callRows);
@@ -288,7 +349,7 @@ async function runCase(harness, root, config, variant, test, repetition) {
     }
     const skipped = trace.filter(event => event.type === 'web-question-skipped').reduce((total, event) => total + event.count, 0);
     if (skipped) console.log('第 ' + number + ' 轮自动跳过 ' + skipped + ' 个澄清问题。');
-    if (turn && (config.timlmembench || config.datasetName) && number % 10 === 0) {
+    if (turn && (number === 1 || number % 5 === 0 || check)) {
       console.log(variant.id + ' ' + test.id + ' · ' + number + '/' + test.turns.length + ' turns');
     }
     if (!check) continue;
@@ -303,16 +364,18 @@ async function runCase(harness, root, config, variant, test, repetition) {
       ?? (forceCompaction && (!elapsed.length || trace.some(row => row.type === 'compaction-error')
         || compactedEvidence < evidence.length) ? 'Fixed compaction did not complete over the annotated evidence' : undefined)
       ?? (variant.memory && probe.searched === null ? 'Plugin recall decision was not observed' : undefined);
-    questions.push(gradeLocally({
+    questions.push({
       ...turnIdentity, status: reason ? 'error' : 'ok', error: reason, answer: turn?.answer,
       ...readingForCheck(check, category, prompt, test.turns),
       sourceId: check.sourceId, sourceSplit: check.sourceSplit,
       needsMemory: check.needsMemory, evidence, extraTurns: test.extraTurns,
+      delay: test.delay, padding: test.padding, background: test.background,
+      recentDistance: check.evidenceTurns.length ? number - Math.max(...check.evidenceTurns) : null,
       evidenceDistance: check.evidenceTurns.length ? number - Math.min(...check.evidenceTurns) : null,
       compactedEvidence, afterCompaction: priorCompactions.length > 0, compactions: priorCompactions.length,
       modelCompactions: callRows.filter(call => call.purpose === 'compaction').length,
       probe, timing: latency, tokens,
-    }));
+    });
   }
   questions.at(-1).conversation = { completed: !error, turns: records.length, tokens: summarizeCalls(calls) };
   await saveRun(config.output, questions, records, calls);
@@ -355,14 +418,15 @@ async function runLongMemEvalCase(harness, root, config, variant, test, repetiti
     ?? (events.filter(event => event.type === 'user').length !== 1 ? 'Expected exactly one new user message' : undefined)
     ?? (!calls.some(call => call.purpose === 'conversation') ? 'Conversation call was not observed' : undefined)
     ?? (variant.memory && probe.searched === null ? 'Plugin recall decision was not observed' : undefined);
-  const row = gradeLocally({
+  const row = {
     ...identity, status: error ? 'error' : 'ok', error, answer: turn.answer,
-    question: test.question, expected: test.expected, abstentionExpected: test.category === 'abstention',
+    question: test.question, expected: test.expected, abstentionExpected: test.abstention ?? test.category === 'abstention',
+    scoring: test.scoring, scoringEvidence: test.scoringEvidence, criteria: test.criteria, paperOrigin: test.paperOrigin,
     needsMemory: test.needsMemory, evidence: test.evidence, preload, lookupMs,
     historySessions: test.history.length, historyMessages: test.history.reduce((total, item) => total + item.messages.length, 0),
     probe, timing: finalTiming, tokens: summarizeCalls(calls),
-  });
-  if (!error) {
+  };
+  if (!error && config.probePlan?.mode !== 'paper') {
     await appendRows(config.output, 'hypotheses/' + variant.id + '-r' + repetition + '.jsonl',
       [{ question_id: test.questionId, hypothesis: turn.answer }]);
   }
@@ -371,11 +435,11 @@ async function runLongMemEvalCase(harness, root, config, variant, test, repetiti
   return { rows: [row], turns: [] };
 }
 
-export function webJudge(host, output, timeout) {
+export function webJudge(host, output, timeout, selection) {
   let number = 0;
   return async prompt => {
     const workspace = join(output, 'judge-workspaces', String(++number).padStart(5, '0'));
-    const session = await host.create(workspace, 'judge', '语义评分');
+    const session = await host.create(workspace, 'judge', '语义评分', selection);
     return host.turn(session, { prompt, forceCompaction: false, timeout });
   };
 }
@@ -392,14 +456,42 @@ export function scoreProgress(done, total) {
   console.log('语义评判 ' + done + ' / ' + total);
 }
 
+async function loadSource(config) {
+  const contents = config.timlmembench ? await loadTimlReplay(config.cases) : await readFile(config.cases, 'utf8');
+  const baseCases = (config.longmemeval ? readLongMemEval(contents, config) : readCases(contents)).slice(0, config.limit);
+  if (config.historyMode) {
+    if (config.limit > baseCases.length) throw new Error('请求的会话数超过该档位的实际样本数。');
+    for (const test of baseCases) {
+      if (!test.turns.some(turn => turn.assistant)) throw new Error('本题缺少配对历史。');
+      if (config.historyMode === 'live') {
+        for (const turn of test.turns) delete turn.assistant;
+      }
+    }
+  }
+  const datasetSha256 = digest(contents);
+  const paper = config.probePlan?.mode === 'paper' ? await preparePaper(baseCases, config, datasetSha256) : undefined;
+  return { baseCases, datasetSha256, paper };
+}
+
+export async function previewPaper(args) {
+  const config = argumentsForRun(args, true);
+  if (config.probePlan?.mode !== 'paper') throw new Error('请选择原文试卷');
+  const { paper } = await loadSource(config);
+  return { ...paper.info, sections: paper.sections, path: paper.path };
+}
+
 async function main() {
   const config = argumentsForRun();
   if (!config) return;
   if (config.mode === 'codebuddy') config.codeBuddy = await findCodeBuddy(config.harnessHome);
   if (config.timlmembench) console.log('Reading TimlMemBench Chinese replay data…');
-  const contents = config.timlmembench ? await loadTimlReplay(config.cases) : await readFile(config.cases, 'utf8');
-  const baseCases = (config.longmemeval ? readLongMemEval(contents, config) : readCases(contents)).slice(0, config.limit);
-  const cases = config.longmemeval ? baseCases : expandCases(baseCases, config.extraTurns);
+  const { baseCases, datasetSha256, paper } = await loadSource(config);
+  if (paper) console.log('已锁定试卷 ' + paper.info.id + ' · ' + paper.info.total + ' 题，目标 ' + paper.info.requested + ' 题');
+  const cases = paper?.cases ?? (config.probePlan ? planCases(baseCases, config.probePlan)
+    : config.longmemeval ? baseCases : expandCases(baseCases, config.extraTurns));
+  const skippedForDelay = config.probePlan?.mode === 'delayed'
+    ? baseCases.length - cases.length / config.probePlan.distances.length : 0;
+  if (skippedForDelay) console.log('已跳过 ' + skippedForDelay + ' 段不含记忆题的会话。');
   const run = config.longmemeval ? runLongMemEvalCase : runCase;
   const exactReplay = !config.longmemeval && cases.some(test => test.turns.some(turn => turn.assistant));
   if (exactReplay && !config.web) throw new Error('此数据集需要 Harness Web 原角色回放。');
@@ -407,35 +499,53 @@ async function main() {
   let webHost;
   try {
     if (config.web) webHost = await connectWeb(process.env.DSH_WEB_START_URL);
-    if (exactReplay) await webHost.checkReplay();
+    if (exactReplay || (config.web && (config.judgeModel || config.compactionThreshold))) {
+      const bridge = await webHost.checkReplay();
+      if (config.compactionThreshold && !bridge.pressure) {
+        throw new Error('当前 DSH 服务不支持按阈值压缩。请在评测工具中停止并重新启动 DSH。');
+      }
+      if (config.judgeModel && !bridge.judge) throw new Error('请用新版回放与独立裁判命令重启 Harness Web。');
+    }
     const pluginDirectory = config.variants.some(variant => variant.memory || variant.lexical) ? config.pluginDirectory : undefined;
-    const harness = webHost ?? await stageHarness(root, config.executable, pluginDirectory, config.codeBuddy);
+    if (config.demo) {
+      if (config.mode !== 'mock' || config.cases !== defaultCases || config.variants.length !== 1
+        || config.variants[0].id !== 'native' || config.probePlan || config.compactionThreshold || config.compaction !== 'natural')
+        throw new Error('离线演示仅支持内置短用例和原文匹配。');
+      config.variants = [{ id: 'demo' }];
+      config.datasetName = '离线演示 · 未调用模型或 Harness';
+    }
+    const harness = config.demo ? { version: '未使用' } : webHost ?? await stageHarness(root, config.executable, pluginDirectory, config.codeBuddy);
     const modelSha256 = config.memory.modelPath ? digest(await readFile(config.memory.modelPath)) : null;
     await mkdir(dirname(config.output), { recursive: true });
     await mkdir(config.output, { mode: 0o700 });
-    if (config.longmemeval) await mkdir(join(config.output, 'hypotheses'), { mode: 0o700 });
+    if (paper) await writeFile(join(config.output, 'paper.json'), paper.text, { mode: 0o600 });
+    if (config.longmemeval && !paper) await mkdir(join(config.output, 'hypotheses'), { mode: 0o700 });
     const manifest = {
-      schemaVersion: 3, scoringVersion, harness: config.web ? 'Web' : harness.version, platform: process.platform, node: process.version,
+      schemaVersion: 3, scoringVersion, harness: config.web ? 'Web' : harness.version, platform: process.platform, ...(process.versions.bun ? { bun: process.versions.bun } : { node: process.version }),
       protocol: config.longmemeval ? 'longmemeval-single-turn' : 'replay',
       ...(config.longmemeval ? { preload: config.preload, includeAbstention: config.includeAbstention } : {}),
-      ...(config.web ? { questionPolicy: 'skip' } : {}),
+      ...(config.web ? { questionPolicy: 'skip', transportEncoding: 'utf-8', experiment: config.experiment } : {}),
       mode: config.mode, provider: config.web ? 'Harness Web' : config.provider,
       ...(config.codeBuddy ? { codeBuddyVersion: config.codeBuddy.version } : {}),
       model: config.web ? '客户端默认模型' : config.model, reasoningEffort: config.reasoningEffort,
       ...(config.datasetName ? { datasetName: config.datasetName } : {}),
-      ...(exactReplay ? { historicalAssistant: 'recorded' } : {}),
+      ...(config.historyMode || exactReplay ? { historicalAssistant: config.historyMode ?? 'recorded' } : {}),
       ...(config.timlmembench ? { datasetName: 'timlmembench-zh-replay', datasetRevision: TIML_REVISION } : {}),
-      dataset: config.cases, datasetSha256: digest(contents), cases: cases.length, baseCases: baseCases.length,
-      extraTurns: config.extraTurns,
-      repeat: config.repeat, compaction: config.compaction, memory: config.memory,
-      variants: config.variants, pluginDirectory, modelSha256, startedAt: new Date().toISOString(),
+      dataset: config.cases, datasetSha256, cases: cases.length, baseCases: baseCases.length,
+      ...(paper ? { paper: paper.info, paperId: paper.info.id } : {}),
+      extraTurns: config.extraTurns, probePlan: config.probePlan, judgeModel: config.judgeModel,
+      ...(skippedForDelay ? { skippedForDelay } : {}),
+      repeat: config.repeat, compaction: config.compaction, compactionThreshold: config.compactionThreshold, memory: config.memory,
+      variants: config.variants, pluginDirectory, plugin: harness.plugin, modelSha256, startedAt: new Date().toISOString(),
     };
     await writeFile(join(config.output, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
     let rows = [];
     const replayTurns = [];
     let completedRuns = 0;
     for (let repetition = 1; repetition <= config.repeat; repetition++) {
-      for (const [index, test] of cases.entries()) {
+      const round = repetition > 1 && !paper && config.probePlan && config.probePlan.mode !== 'delayed'
+        ? planCases(baseCases, config.probePlan, repetition) : cases;
+      for (const [index, test] of round.entries()) {
         const offset = (index + repetition - 1) % config.variants.length;
         const order = [...config.variants.slice(offset), ...config.variants.slice(0, offset)];
         for (const variant of order) {
@@ -456,8 +566,10 @@ async function main() {
         .map(turn => [turn.session, { session: turn.session, workspace: turn.workspace }])).values()];
       manifest.models = [...new Set(replayTurns.flatMap(turn => turn.models))].sort();
     }
-    const judge = config.web ? webJudge(harness, config.output, config.timeout)
-      : config.mode === 'mock' ? undefined : cliJudge(harness, root, config);
+    const judge = config.mode === 'mock' ? undefined : independentJudge(config.judgeModel,
+      manifest.models ?? [config.provider + '/' + config.model], selection => config.web
+        ? webJudge(harness, config.output, config.timeout, selection)
+        : cliJudge(harness, root, selection ? { ...config, ...selection, reasoningEffort: undefined } : config));
     rows = await gradeRows(rows, judge, scoreProgress);
     manifest.judgeModels = judgingModels(rows);
     await writeFile(join(config.output, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
@@ -468,7 +580,7 @@ async function main() {
       writeFile(join(config.output, 'report.md'), renderReport(manifest, result, rows)),
     ]);
     console.log(`Report: ${join(config.output, 'report.md')}`);
-    if (rows.some(row => row.status !== 'ok')) process.exitCode = 1;
+    if (result.groups.some(group => group.valid < group.runs)) process.exitCode = 1;
   } finally {
     await webHost?.close();
     await rm(root, { recursive: true, force: true });

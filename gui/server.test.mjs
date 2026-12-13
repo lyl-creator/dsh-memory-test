@@ -1,5 +1,11 @@
+import { managedHarness } from './harness.mjs';
+import { setupService } from './service.js';
+import { reportHtml } from './pdf.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { createServer as tcpServer } from 'node:net';
+import { stageHarness } from '../evaluation/harness.mjs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -13,6 +19,238 @@ const settings = {
   dataset: 'longmemeval', cli: cli ?? 'Harness with spaces/bin.js', dataPath: 'evaluation/fixtures/longmemeval.json',
   preload: 'rules', groups: 'full-context', limit: 1, repeat: 1, mode: 'mock',
 };
+
+test('GUI schedules both equal and custom distances and keeps the judge separate', () => {
+  const run = { mode: 'web', dataset: 'lifecycle', webGroup: 'native', limit: 1, repeat: 2,
+    webUrl: 'http://127.0.0.1:3000/?token=fixture', probeMode: 'semantic',
+    pointCount: 3, pointInterval: 25, judgeModel: 'provider/independent' };
+  const args = buildRunArgs(run, 'out');
+  assert.equal(args[args.indexOf('--distances') + 1], '25,50,75');
+  assert.equal(args[args.indexOf('--judge-model') + 1], 'provider/independent');
+  assert.ok(!args.includes('--model'));
+  const delayed = buildRunArgs({ ...run, probeMode: 'delayed', distances: '0，5,100' }, 'out');
+  assert.equal(delayed[delayed.indexOf('--distances') + 1], '0,5,100');
+  assert.throws(() => buildRunArgs({ ...run, distances: '0,100' }, 'out'), /递增/u);
+  assert.throws(() => buildRunArgs({ ...run, judgeModel: 'model with spaces' }, 'out'), /模型/u);
+  assert.throws(() => buildRunArgs({ ...settings, probeMode: 'semantic', distances: '1,2' }, 'out'), /多轮/u);
+});
+
+test('diagnostic settings distinguish Web batches and isolated B/C replays', () => {
+  const web = { dataset: 'lifecycle', mode: 'web', webGroup: 'float', limit: 1, repeat: 2,
+    webUrl: 'http://127.0.0.1:3000/?token=fixture', experiment: '春季实验', extraTurns: '10,30' };
+  const args = buildRunArgs(web, 'out');
+  assert.ok(args.includes(resolve('evaluation/fixtures/lifecycle.jsonl')));
+  assert.equal(args[args.indexOf('--experiment') + 1], '春季实验');
+  assert.equal(args[args.indexOf('--extra-turns') + 1], '10,30');
+  assert.ok(!args.includes(web.webUrl));
+  const local = buildRunArgs({ ...web, mode: 'mock', cli: 'bin.js', plugin: 'src', groups: 'float,full' }, 'out');
+  assert.equal(local[local.indexOf('--groups') + 1], 'float,full');
+  assert.ok(!local.includes('--experiment'));
+  assert.throws(() => buildRunArgs({ ...web, dataset: 'timlmembench' }, 'out'), /干扰轮次/u);
+});
+
+test('GUI previews the same paper for A/B/C, changes the count and runs the pinned copy', { timeout: 90000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-试卷-'));
+  const server = createEvaluationServer({ outputRoot: join(root, 'runs'), paperRoot: join(root, 'papers') });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+    await rm(root, { recursive: true, force: true });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const dataPath = join(root, 'source.jsonl');
+  await writeFile(dataPath, JSON.stringify({
+    id: 'gui-paper', category: '预算', history: ['青禾', '白松', '金枫', '星海', '秋月'].map((name, i) =>
+      name + '项目预算是' + (2300 + i) + '元。'), question: '青禾项目预算是多少？',
+    expected: ['2300元'], needsMemory: true, evidenceTurns: [1],
+  }));
+  const config = { mode: 'mock', dataset: 'cases', dataPath, limit: 1, repeat: 1, probeMode: 'paper',
+    pointCount: 3, groups: 'native', cli };
+  const post = (path, fields) => fetch(origin + path, { method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...config, ...fields }) });
+  const preview = await (await post('/api/paper', { webGroup: 'native' })).json();
+  assert.equal(preview.total, 3, preview.error);
+  assert.equal(JSON.parse(await readFile(preview.path, 'utf8')).id, preview.id);
+  for (const webGroup of ['float', 'full']) {
+    assert.equal((await (await post('/api/paper', { webGroup })).json()).id, preview.id);
+  }
+  const changed = await (await post('/api/paper', { pointCount: 5 })).json();
+  assert.equal(changed.total, 5);
+  assert.notEqual(changed.id, preview.id);
+  assert.equal((await post('/api/paper', { pointCount: 501 })).status, 400);
+  if (!cli) return;
+  const { id } = await (await post('/api/runs', { paperId: preview.id })).json();
+  const url = origin + '/api/runs/' + id;
+  let run;
+  for (let i = 0; i < 240; i++) {
+    run = await (await fetch(url)).json();
+    if (run.status !== 'running') break;
+    await setTimeout(300);
+  }
+  assert.equal(run.status, 'completed', run.log);
+  assert.equal(run.summary.paper.id, preview.id);
+  assert.equal(run.summary.groups[0].valid, 3);
+  assert.equal(await (await fetch(url + '/paper.json')).text(), await readFile(preview.path, 'utf8'));
+});
+
+test('managed dialogue scales expose actual counts and separate history modes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-scaled-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'chat-112');
+  await mkdir(path);
+  await writeFile(join(path, 'replay.jsonl'), '{}');
+  await writeFile(join(path, 'info.json'), '{"cases":1,"lengths":[112]}');
+  const server = createEvaluationServer({ datasetRoot: root });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(done => server.close(done)));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const { items } = await (await fetch(origin + '/api/datasets')).json();
+  const managed = items.filter(item => item.switchReplay);
+  assert.equal(managed.length, 14);
+  assert.equal(new Set(managed.map(item => item.family)).size, 4);
+  const sample = managed.find(row => row.id === 'chat-112');
+  assert.deepEqual(sample.lengths, [112]);
+  assert.ok(sample.ready);
+  const web = { dataset: sample.id, mode: 'web', webGroup: 'native', limit: 1, repeat: 1,
+    webUrl: 'http://127.0.0.1:3000/?token=fixture' };
+  const selected = { ...sample, path: join(path, 'replay.jsonl') };
+  for (const historyMode of ['recorded', 'live']) {
+    const args = buildRunArgs({ ...web, historyMode }, 'out', selected);
+    assert.equal(args[args.indexOf('--history-mode') + 1], historyMode);
+    assert.ok(!args.includes(web.webUrl));
+  }
+  for (const invalid of [{ limit: 2 }, { historyMode: 'other' }, { dataset: 'beam-1m' }]) {
+    const response = await fetch(origin + '/api/runs', { method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...web, ...invalid }) });
+    assert.equal(response.status, 400);
+  }
+});
+
+test('Python replays both history modes against local Harness Web with a fixture model',
+  { skip: !cli, timeout: 90000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh 回放 '));
+    const host = await stageHarness(root, cli);
+    const outputRoot = join(root, 'runs');
+    const datasetRoot = join(root, 'datasets');
+    const path = join(datasetRoot, 'chat-112');
+    await mkdir(path, { recursive: true });
+    const record = { id: 'test', category: '回放', turns: [
+      { text: '名字叫小星。', assistant: '好的，小星。' },
+      { text: '这是第二轮。', assistant: '记住了。' },
+      { text: '确认', check: { needsMemory: true, evidenceTurns: [1], expected: ['好的。'] } },
+    ] };
+    await writeFile(join(path, 'replay.jsonl'), JSON.stringify(record));
+    await writeFile(join(path, 'info.json'), '{"cases":1,"lengths":[2]}');
+    const adapter = join(host.staged, 'web-model.mjs');
+    await cp(new URL('../evaluation/fixtures/web-model.mjs', import.meta.url), adapter);
+    const patch = join(root, 'web.json');
+    await writeFile(patch, JSON.stringify([
+      { id: 'agent-default-model', config: { provider: 'memory-eval', model: 'fixture' } },
+      { insert: [{ id: 'dsh-eval-replay', name: resolve('evaluation/replay-web.mjs') },
+        { id: 'memory-fixture', name: adapter }] },
+    ]));
+    const probe = tcpServer();
+    probe.listen(0, '127.0.0.1');
+    await once(probe, 'listening');
+    const port = probe.address().port;
+    await new Promise(done => probe.close(done));
+    const env = { ...process.env, DSH_HOME: join(root, 'home'), DSH_EVAL_REPLAY_ROOT: outputRoot,
+      DSH_TELEMETRY_DISABLED: '1' };
+    delete env.DEEPSEEK_API_KEY;
+    const child = spawn(process.execPath, [host.cli, 'web', '--patch', patch,
+      '--host', '127.0.0.1', '--port', String(port), '--no-open'], { windowsHide: true, env });
+    const exited = once(child, 'close');
+    let log = '';
+    for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', part => { log += part; });
+    const server = createEvaluationServer({ datasetRoot, outputRoot });
+    t.after(async () => {
+      server.close();
+      child.kill();
+      await exited;
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    for (let n = 0; n < 200 && !log.includes('?token=') && child.exitCode === null; n++) await setTimeout(100);
+    const webUrl = log.match(/http:\/\/(?:127\.0\.0\.1|localhost):\d+\/\?token=[\w.%-]+/u)?.[0];
+    assert.ok(webUrl, 'isolated Web service did not print a launch URL');
+    for (const { historyMode, pressure, compactionThreshold, repeats, triggers } of [
+      { historyMode: 'recorded' }, { historyMode: 'live' },
+      { historyMode: 'recorded', compactionThreshold: 32768, repeats: 12000, triggers: 1 },
+      { historyMode: 'live', compactionThreshold: 65536, repeats: 12000, triggers: 0 },
+      { historyMode: 'recorded', compactionThreshold: 131072, repeats: 12000, triggers: 0 },
+      { historyMode: 'live', compactionThreshold: 65536, repeats: 23000, triggers: 1 },
+      { historyMode: 'recorded', compactionThreshold: 131072, repeats: 44000, triggers: 1 },
+      { historyMode: 'recorded', pressure: true },
+    ]) {
+      if (compactionThreshold) {
+        record.turns[0].text = '名字叫小星。' + '这是一条需要回放的历史。'.repeat(repeats);
+        await writeFile(join(path, 'replay.jsonl'), JSON.stringify(record));
+      }
+      if (pressure) {
+        // Exceed the fixture model's default automatic threshold, keeping a
+        // second long turn as the uncompressed tail. No /compact is sent.
+        record.turns[0].text = '名字叫小星。' + '这是一条需要回放的历史。'.repeat(36000);
+        record.turns[1].text += '这是第二段历史。'.repeat(18000);
+        record.turns.splice(2, 0, { text: '这是第三轮。', assistant: '继续。' });
+        await writeFile(join(path, 'replay.jsonl'), JSON.stringify(record));
+        await writeFile(join(path, 'info.json'), '{"cases":1,"lengths":[3]}');
+      }
+      const response = await fetch(origin + '/api/runs', { method: 'POST',
+        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'web', dataset: 'chat-112', webUrl,
+          webGroup: 'native', limit: 1, repeat: 1, historyMode, compactionThreshold, judgeModel: 'judge-fixture' }) });
+      const { id } = await response.json();
+      assert.ok(id);
+      let run;
+      for (let n = 0; n < 250; n++) {
+        await setTimeout(100);
+        run = await (await fetch(origin + '/api/runs/' + id)).json();
+        if (run.status !== 'running') break;
+      }
+      assert.equal(run.status, 'completed', run.log);
+      assert.equal(run.summary.historicalAssistant, historyMode);
+      assert.deepEqual(run.summary.judgeModels, ['memory-eval/judge-fixture'], run.log);
+      assert.deepEqual(run.summary.models, ['memory-eval/fixture']);
+      assert.equal(run.summary.groups[0].accuracy, 1);
+      const turns = (await readFile(join(outputRoot, id, 'turns.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+      assert.equal(turns.length, pressure ? 4 : 3);
+      assert.equal(new Set(turns.map(row => row.session)).size, 1);
+      assert.equal(turns[0].answer, historyMode === 'live' ? '已收到。' : '好的，小星。');
+      assert.equal(turns.at(-1).recordedAssistant, false);
+      assert.equal(run.summary.groups[0].replay.contextWindow, 180000);
+      assert.equal(turns.some(turn => turn.forceCompaction), false);
+      const stats = run.summary.groups[0].replay;
+      assert.equal(run.summary.compactionThreshold, compactionThreshold);
+      if (compactionThreshold) {
+        assert.equal(stats.pressure.checks, turns.length);
+        assert.equal(stats.pressure.peak >= compactionThreshold, Boolean(triggers));
+        assert.equal(stats.pressure.triggers, triggers);
+        assert.match(await readFile(join(outputRoot, id, 'report.md'), 'utf8'), /额外自动压缩触发阈值/u);
+      } else assert.equal(stats.pressure, undefined);
+      if (pressure || triggers) {
+        assert.ok(turns.some(turn => !turn.probing && turn.compactions > 0));
+        assert.ok(run.summary.groups[0].replay.compactionCount > 0);
+        assert.equal(run.summary.groups[0].coveredQuestions, 1);
+      } else assert.equal(run.summary.groups[0].replay.compactionCount, 0);
+    }
+  });
+
+test('extra pressure is opt-in, excludes fixed triggers and never applies to preloaded histories', () => {
+  const replay = { ...settings, dataset: 'long-replay', groups: 'native' };
+  const defaults = buildRunArgs(replay, 'out');
+  assert.equal(defaults[defaults.indexOf('--compaction') + 1], 'natural');
+  assert.ok(!defaults.includes('--compaction-threshold'));
+  for (const compactionThreshold of [0, -1, 32000, '32K', 65535, null]) {
+    assert.throws(() => buildRunArgs({ ...replay, compactionThreshold }, 'out'), /阈值/u);
+  }
+  assert.throws(() => buildRunArgs({ ...settings, compactionThreshold: 32768 }, 'out'), /单轮/u);
+  assert.throws(() => buildRunArgs({ ...replay, compaction: 'fixed', compactionThreshold: 32768 }, 'out'), /固定/u);
+});
 
 test('GUI arguments keep paths separate and validate run mode', () => {
   const args = buildRunArgs(settings, 'output');
@@ -166,4 +404,97 @@ test('dataset cache deletion and history deletion preserve Harness workspaces', 
   assert.equal((await remove('/api/runs/' + id)).status, 200);
   assert.deepEqual((await get('/api/runs')).items, []);
   assert.equal(await readFile(join(workspace, 'conversation.txt'), 'utf8'), 'keep');
+});
+
+test('PDF escapes dataset text and separates missing observations from zero scores', () => {
+  const report = reportHtml({
+    mode: 'web', datasetName: '<img src=x>', historicalAssistant: 'recorded',
+    groups: [{ id: 'native', memoryAccuracy: 0, memoryQuestions: 1, runs: 1, valid: 1, compressedQuestions: 0 }],
+    decay: [{ distance: 40, n: 1, scores: [{ id: 'native', accuracy: 0 }] }],
+  }, { items: [{ question: '<script>foo()</script>', variant: 'native', decision: 'review' }], total: 1 });
+  assert.doesNotMatch(report, /<img|<script>|undefined|NaN/u);
+  for (const text of ['没有压缩后作答', '0%', '原角色回放', '40 轮', '待复核', '&lt;script&gt;']) {
+    assert.ok(report.includes(text), text);
+  }
+});
+
+test('GUI service and PDF actions require same origin, and missing connections do not start runs', async t => {
+  const server = createEvaluationServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(done => server.close(done)));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const post = (path, source, body = {}) => fetch(origin + path, {
+    method: 'POST', headers: { Origin: source, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const pdf = '/api/runs/00000000-0000-0000-0000-000000000000/pdf';
+  for (const path of ['/api/harness/start', '/api/harness/stop', '/api/harness/open', pdf]) {
+    assert.equal((await post(path, 'http://other')).status, 403);
+  }
+  assert.equal((await post(pdf, origin)).status, 404);
+  assert.equal((await post('/api/harness/stop', origin)).status, 200);
+  assert.equal((await post('/api/harness/open', origin)).status, 400);
+  const response = await post('/api/runs', origin, { dataset: 'builtin', mode: 'web', webGroup: 'native' });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /启动 DSH/u);
+  assert.deepEqual(await (await fetch(origin + '/api/harness')).json(), { state: 'stopped', error: '', busy: false });
+});
+
+test('Open DSH survives a background poll and allows retry after browser launch fails', async t => {
+  const controls = { mode: { value: 'web' } };
+  const previous = globalThis.document;
+  globalThis.document = { getElementById: id => controls[id] ??= { dataset: {} } };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ready = { state: 'ready', busy: false, error: '' };
+  const delayed = Promise.withResolvers();
+  let polls = 0;
+  let opens = 0;
+  const service = setupService(async (path, options) => {
+    if (path === '/api/harness') return ++polls === 2 ? delayed.promise : ready;
+    assert.equal(path, '/api/harness/open');
+    assert.equal(options.method, 'POST');
+    if (++opens === 1) throw new Error('无法打开默认浏览器');
+    return ready;
+  }, () => {});
+  await Promise.resolve();
+  assert.equal(service.connected(), true);
+  t.mock.timers.tick(4000);
+  assert.equal(polls, 2);
+  await controls['service-open'].onclick();
+  assert.match(controls['service-tip'].textContent, /无法打开默认浏览器/u);
+  delayed.resolve({ state: 'stopped' });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(service.connected(), true);
+  assert.equal(controls['service-open'].disabled, false);
+  await controls['service-open'].onclick();
+  assert.equal(opens, 2);
+  assert.match(controls['service-tip'].textContent, /默认浏览器打开 DeepSeek Harness/u);
+  assert.equal(controls.webUrl.value, '');
+});
+
+test('Windows managed DSH authenticates locally, hides its link and closes only its own listener', {
+  skip: process.platform !== 'win32' || !cli, timeout: 60000,
+}, async t => {
+  const service = managedHarness(process.cwd(), 'data/gui-runs');
+  t.after(() => service.stop());
+  service.start();
+  service.stop();
+  service.start();
+  service.start();
+  for (let i = 0; i < 350 && service.status().state === 'starting'; i++) await setTimeout(100);
+  assert.deepEqual(service.status(), { state: 'ready', error: '' });
+  const link = service.link();
+  const response = await fetch(link, { redirect: 'manual' });
+  assert.equal(response.status, 303);
+  assert.ok(response.headers.has('set-cookie'));
+  service.stop();
+  assert.throws(() => service.link(), /启动 DSH/u);
+  for (let i = 0; i < 60 && service.status().state === 'stopping'; i++) await setTimeout(100);
+  assert.equal(service.status().state, 'stopped');
+  await assert.rejects(fetch(new URL(link).origin, { signal: AbortSignal.timeout(3000) }));
 });

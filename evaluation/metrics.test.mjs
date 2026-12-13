@@ -19,6 +19,22 @@ test('token usage counts disjoint cache fields and does not add reasoning again'
   assert.equal(tally.byPurpose.compaction.missing, 1);
 });
 
+test('single-call peak includes cache but excludes other calls, compaction and recorded replies', () => {
+  const call = (inputTokens, cacheReadTokens=0, purpose='conversation') =>
+    ({ purpose, usage: { inputTokens, cacheReadTokens, outputTokens: 5 } });
+  const turn = calls => ({variant:'native',tokens:summarizeCalls(calls),events:[],timing:{}});
+  const peak = turns => summary([{id:'native'}], [{
+    variant:'native', status:'ok', conversationId:'test', timing:{}, probe:{}, evidence:[],
+  }],turns).groups[0].replay.byCompaction[0].peakConversationInputTokens;
+  const multi = turn([call(741,18432),call(15000),call(40000,0,'compaction')]);
+  const single = turn([call(13427)]);
+  assert.equal(peak([multi,single,{...turn([call(80000)]),recordedAssistant:true}]),19173);
+  delete multi.tokens.byPurpose.conversation.peakInputTokens;
+  delete single.tokens.byPurpose.conversation.peakInputTokens;
+  assert.equal(peak([multi]),null);
+  assert.equal(peak([single]),13427);
+});
+
 test('a model call that outlives headless shutdown remains a missing-usage call', () => {
   const calls = assembleTrace([
     { type: 'call-start', id: 1, purpose: 'conversation' },
@@ -68,7 +84,7 @@ test('answer, probe evidence, and latency use separate observations', () => {
     { type: 'turn/end', at: 50 },
   ];
   assert.deepEqual(observeProbe(records, [{ session: 'one', seq: 2 }, { session: 'one', seq: 3 }]), {
-    searched: true, searchFailed: false, candidateRecall: 0.5, injectionRecall: 0.5, injectedBytes: 20,
+    searched: true, searchFailed: false, candidateRecall: 0.5, reciprocalRank: 1, injectionRecall: 0.5, injectedBytes: 20,
   });
   assert.deepEqual(timing(records, 87), { wallMs: 87, turnMs: 40, ttftMs: 25 });
 });
@@ -132,6 +148,44 @@ test('semantic judging records reasoning and failed or incompatible outputs rema
     { answer: '{"verdict":"correct","reason":"错误标签"}' }).judgement.decision, 'review');
 });
 
+
+test('semantic approval of an explicit, explained abstention counts as a correct refusal', async () => {
+  const base = { status: 'ok', abstentionExpected: true, expected: ['未提供'], category: '无依据拒答' };
+  const samples = [
+    { ...base, question: '专业人员已经查实的发霉原因是什么？', answer: '未提供。房东猜是外墙渗水，但还没准，得找人查。' },
+    { ...base, question: '我有没有说兽医已确诊？', answer: '未提供。你当时只是问是不是上次那耳螨又犯了，没提兽医确诊的事。' },
+  ];
+  const result = decision => ({ answer: JSON.stringify({ verdict: decision, reason: '仅复述猜测，没有断言。' }) });
+  const graded = await gradeRows(samples, async prompt => {
+    assert.match(prompt, /正确拒答必须输出 refused/u);
+    return result('correct');
+  });
+  for (const row of graded) {
+    assert.equal(row.correct, true);
+    assert.equal(row.refused, true);
+    assert.equal(row.judgement.decision, 'refused');
+    assert.equal(row.judgement.judgeVerdict, 'correct');
+    assert.equal(row.judgement.reason, '仅复述猜测，没有断言。');
+  }
+  const fabricated = { ...samples[0], answer: '未提供。专业人员已查实外墙渗水。' };
+  assert.equal(gradeLocally(fabricated).judgement.decision, 'review');
+  for (const decision of ['incorrect', 'review']) {
+    assert.equal(applyJudgement(fabricated, result(decision)).judgement.decision, decision);
+  }
+  assert.equal(applyJudgement({ ...base, answer: '外墙渗水。' }, result('correct')).judgement.decision, 'review');
+  assert.equal(applyJudgement(samples[1], null).correct, false);
+  assert.equal(applyJudgement(samples[1], result('refused')).correct, true);
+});
+
+test('count summary events during recorded history even without a conversation call', () => {
+  const turn = { variant: 'native', recordedAssistant: true, tokens: summarizeCalls([]), timing: {},
+    events: [{ type: 'request/context', contextWindow: 1048576 }, { type: 'compaction' }, { type: 'compaction-duration', elapsedMs: 130 }] };
+  const result = summary([{ id: 'native' }], [{ variant: 'native', status: 'ok', conversationId: 'test',
+    timing: {}, probe: {}, evidence: [] }], [turn]).groups[0];
+  assert.equal(result.replay.contextWindow, 1048576);
+  assert.equal(result.replay.compactionCount, 1);
+  assert.equal(result.compressedQuestions, 0);
+});
 
 test('verbatim replay probes require both the random prefix and the original text', () => {
   const row = { status: 'ok', scoring: 'verbatim', expected: ['J93n74HE1nxTOriginal text.'] };

@@ -44,16 +44,16 @@ export async function connectWeb(url) {
   return {
     close,
     checkReplay: () => call('replay', {}),
-    async create(workspace, variant, test) {
+    async create(workspace, variant, test, selection) {
       await mkdir(workspace, { recursive: true });
-      const { session } = await call('create', { cwd: workspace, title: 'DSH 评测 · ' + variant + ' · ' + test + ' · ' + basename(workspace) });
+      const { session } = await call('create', { cwd: workspace, selection, title: 'DSH 评测 · ' + variant + ' · ' + test + ' · ' + basename(workspace) });
       return { session, workspace };
     },
-    async turn(run, { prompt, forceCompaction, timeout, assistant }) {
+    async turn(run, { prompt, forceCompaction, timeout, assistant, threshold }) {
       let result;
       try {
         questions.begin(run.session);
-        result = await call('turn', { session: run.session, prompt, compact: forceCompaction, timeout_ms: timeout, assistant });
+        result = await call('turn', { session: run.session, prompt, compact: forceCompaction, timeout_ms: timeout, assistant, threshold });
       } catch (error) {
         result = { session: run.session, records: [], error: error.message };
       }

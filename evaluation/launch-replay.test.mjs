@@ -32,6 +32,16 @@ async function installFixture(nodeModules, version) {
   return bin;
 }
 
+test('portable mode discovers external launchers without npm or global Node.js', async t => {
+  const { root, path } = await layout(t);
+  const { installedHarness } = await import('./external.mjs');
+  assert.equal(await installedHarness({ PATH: root }), null);
+  await mkdir(path);
+  await writeFile(join(path, 'dsh.cmd'), '');
+  assert.equal(await installedHarness({ PATH: path }), join(path, 'dsh.cmd'));
+  assert.equal(await installedHarness({ PATH: path, DSH_EVAL_HARNESS: 'other.cmd' }), null);
+});
+
 test('uses an existing global DSH even when the npm directory contains spaces', async t => {
   const { root, path, env } = await layout(t);
   const expected = await installFixture(join(path, 'node_modules'), HARNESS_VERSION);

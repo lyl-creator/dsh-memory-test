@@ -21,7 +21,9 @@ def draw(summary, output):
 
     complete = [
         group for group in groups
-        if group["runs"] == group["valid"] == group["completeUsage"] and group["runs"] > 0
+        if group["runs"] == group["valid"] and group["runs"] > 0
+        and group.get("conversationsCompleted", group["valid"]) == group["completeUsage"]
+        and group.get("accuracy") is not None and group.get("averageTokens") is not None
     ]
     # Coincident variants share one annotation so each group remains legible.
     points = {}
@@ -54,11 +56,20 @@ def draw(summary, output):
     else:
         controlled = bool(summary.get("extraTurns"))
         curves = {}
-        for group in groups:
-            samples = group["controlledRetention"] if controlled else group["retention"]
-            if samples:
-                curve = tuple((sample["distance"], sample["accuracy"]) for sample in samples)
-                curves.setdefault(curve, []).append(group["id"])
+        series = summary.get("decay") or summary.get("delayed")
+        xlabel = "Turns since oldest annotated evidence"
+        if series and not controlled:
+            xlabel = "Turns since latest annotated evidence" if summary.get("decay") else "Added waiting turns"
+            for index, score in enumerate(series[0]["scores"]):
+                curve = tuple((p["distance"], p["scores"][index]["accuracy"]) for p in series)
+                if any(value is not None for _, value in curve):
+                    curves.setdefault(curve, []).append(score["id"])
+        elif controlled or "decay" not in summary:
+            for group in groups:
+                samples = group["controlledRetention"] if controlled else group["retention"]
+                if samples:
+                    curve = tuple((sample["distance"], sample["accuracy"]) for sample in samples)
+                    curves.setdefault(curve, []).append(group["id"])
         for curve, ids in curves.items():
             distance, accuracy = zip(*curve)
             retention.plot(distance, accuracy, marker="o", label=", ".join(ids), color=palette[ids[0]])
@@ -68,7 +79,7 @@ def draw(summary, output):
             retention.text(0.5, 0.5, "No valid labelled evidence", ha="center", transform=retention.transAxes)
         retention.set(
             title="Accuracy by evidence distance",
-            xlabel="Added distractor turns" if controlled else "Turns since oldest annotated evidence",
+            xlabel="Added distractor turns" if controlled else xlabel,
             ylabel="Accuracy",
         )
     for axis in (quality, retention):

@@ -83,8 +83,12 @@ class Harness:
             request["beforeSeq"] = first
         return [events[key] for key in sorted(events)]
 
-    def create(self, cwd, title):
+    def create(self, cwd, title, selection=None):
         session = self.session("create", {"cwd": cwd})["sessionId"]
+        if selection:
+            selected = self.replay({"sessionId": session, "selection": selection})["selected"]
+            if any(selected.get(key) != selection[key] for key in ("provider", "model")):
+                raise HarnessError("Harness 未使用指定裁判模型")
         self.session("rename", {"sessionId": session, "title": title})
         return {"session": session}
 
@@ -100,16 +104,18 @@ class Harness:
             return data
         except (urllib.error.URLError, TimeoutError, ValueError) as error:
             if payload is None:
-                raise HarnessError("此数据集需要原角色回放。请用数据集库显示的命令启动 Harness Web。") from error
+                raise HarnessError("当前运行需要新版回放桥，请用评测工具重新启动 DSH。") from error
+            if payload.get("measure"):
+                raise HarnessError("无法读取当前上下文用量，请检查回放桥及评测工作区。") from error
             raise HarnessError("Harness 未接受本轮原始回复，请检查回放桥和评测工作区") from error
 
-    def turn(self, session, prompt, compact, timeout_ms, assistant=None):
+    def turn(self, session, prompt, compact, timeout_ms, assistant=None, threshold=None):
         request_id = str(uuid.uuid4())
         if assistant is None:
-            return self.submit_turn(session, prompt, compact, timeout_ms, request_id)
+            return self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold)
         self.replay({"sessionId": session, "requestId": request_id, "user": prompt, "assistant": assistant})
         try:
-            result = self.submit_turn(session, prompt, compact, timeout_ms, request_id)
+            result = self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold)
             if result["answer"] != assistant:
                 raise HarnessError("Harness 日志中的助手消息与原始回复不同")
             return result
@@ -119,14 +125,24 @@ class Harness:
             except HarnessError:
                 pass
 
-    def submit_turn(self, session, prompt, compact, timeout_ms, request_id):
+    def submit_turn(self, session, prompt, compact, timeout_ms, request_id, threshold):
         state = self.session("state", {"sessionId": session})
         if state["running"] or state.get("queue") or state.get("pendingInput"):
             raise HarnessError("评测会话有其他正在处理的输入")
         after = state["cursor"]
+        check = None
+        if threshold is not None:
+            measurement = self.replay({"sessionId": session, "requestId": request_id, "measure": True})
+            tokens = measurement.get("tokens")
+            if type(tokens) is not int or tokens < 0:
+                raise HarnessError("没有可用的上下文估算值，已停止本段回放。")
+            check = {"type": "pressure-check", "session": session, "tokens": tokens, "threshold": threshold}
+            compact = tokens >= threshold
         if compact:
-            self.call("commands/execute", {"agentId": session, "line": "/compact", "submittedAttachments": []},
-                      timeout=timeout_ms / 1000 + 5)
+            result = self.call("commands/execute", {"agentId": session, "line": "/compact", "submittedAttachments": []},
+                               timeout=timeout_ms / 1000 + 5)
+            if check and isinstance(result, dict) and result.get("kind") == "error":
+                raise HarnessError("达到阈值后 Harness 压缩失败，请查看会话记录。")
         submitted = time.time_ns() / 1_000_000
         self.session("prompt", {"sessionId": session, "requestId": request_id, "mode": "queue",
                                 "content": [{"type": "text", "text": prompt}]})
@@ -152,7 +168,10 @@ class Harness:
         if not any(event["type"] == "user/message" and event["data"].get("source", {}).get("rpcId") == request_id
                    for event in events):
             raise HarnessError("会话日志缺少本次输入，无法核对轮次")
-        return project_turn(events, session, submitted)
+        result = project_turn(events, session, submitted)
+        if check:
+            result["records"].insert(0, check)
+        return result
 
 
 def text_blocks(content):
@@ -197,6 +216,8 @@ def project_turn(events, session, submitted):
                          "startedAt": stream[0].get("time", stream[0].get("time0")) if stream else at,
                          "provider": source.get("provider"), "model": source.get("model"),
                          "firstTextAt": first_text(stream)})
+        elif kind == "request/context" and isinstance(data.get("contextWindow"), int) and data["contextWindow"] > 0:
+            rows.append({**envelope, "contextWindow": data["contextWindow"]})
         elif kind == "compaction/start":
             starts[data["compactionId"]] = at
         elif kind == "compaction/summary":
@@ -216,9 +237,11 @@ def project_turn(events, session, submitted):
 
 def main():
     host = None
-    for line in sys.stdin:
+    # Node writes UTF-8 JSONL. Windows text pipes otherwise use the system
+    # code page (e.g. GBK), silently corrupting prompts and workspace paths.
+    for line in sys.stdin.buffer:
         try:
-            command = json.loads(line)
+            command = json.loads(line.decode("utf-8"))
             kind = command.pop("kind")
             if kind == "connect":
                 host = Harness(command["url"])
@@ -236,7 +259,8 @@ def main():
             response = {"ok": False, "error": str(error)}
         except (KeyError, TypeError, ValueError, AttributeError):
             response = {"ok": False, "error": "Harness Web 的会话协议与评测器不兼容"}
-        print(json.dumps(response, ensure_ascii=True), flush=True)
+        sys.stdout.buffer.write((json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
 
 
 if __name__ == "__main__":

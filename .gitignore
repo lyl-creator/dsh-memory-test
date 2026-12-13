@@ -1,6 +1,9 @@
 .env
 .env.*
 data/
+/dist/
+/tmp/pdfs/
+/output/pdf/
 node_modules/
 __pycache__/
 *.py[cod]

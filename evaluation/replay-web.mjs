@@ -2,7 +2,7 @@ import { realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const inject = ['connection', 'sessions', 'llm'];
+export const inject = ['connection', 'sessions', 'llm', 'agents', 'tokenMeter'];
 const managed = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const text = value => typeof value === 'string' && value.trim() && Buffer.byteLength(value) <= 2_000_000;
 
@@ -12,9 +12,9 @@ export function apply(ctx) {
   ctx.effect(() => ctx.connection.fetch.register({
     path: '/api/dsh-eval-replay', methods: ['GET', 'POST'], requestBody: 'buffered',
     async fetch(request) {
-      if (request.method === 'GET') return Response.json({ version: 1 });
+      if (request.method === 'GET') return Response.json({ version: 1, judge: true, pressure: true });
       const input = await request.json().catch(() => null);
-      if (typeof input?.sessionId !== 'string' || typeof input.requestId !== 'string' || !managed.test(input.requestId)) {
+      if (typeof input?.sessionId !== 'string' || (!input.selection && (typeof input.requestId !== 'string' || !managed.test(input.requestId)))) {
         return Response.json({ error: '无效的回放请求' }, { status: 400 });
       }
       const { sessionId, requestId, user, assistant } = input;
@@ -28,8 +28,30 @@ export function apply(ctx) {
       const ownedRoot = await realpath(root).catch(() => null);
       const path = actual && ownedRoot && relative(ownedRoot, actual);
       const parts = path && !isAbsolute(path) ? path.split(sep) : [];
-      if (parts.length !== 3 || !managed.test(parts[0]) || parts[1] !== 'workspaces' || !/^run-[0-9]+$/u.test(parts[2])) {
+      if (input.selection && parts.length === 3 && managed.test(parts[0])
+          && parts[1] === 'judge-workspaces' && /^[0-9]{5,}$/u.test(parts[2])) {
+        // session/selectModel also persists a global default. Only change this new judge session.
+        const agent = ctx.agents.get(sessionId);
+        const { provider, model } = input.selection;
+        if (!agent || ![provider, model].every(v => typeof v === 'string' && /^[\w.:/-]{1,180}$/u.test(v))) {
+          return Response.json({ error: '无效的裁判会话或模型' }, { status: 400 });
+        }
+        try {
+          await ctx.llm.resolveCallConfig({ provider, model });
+          agent.model.select({ provider, model });
+          const selected = agent.model.current();
+          return Response.json({ selected: { provider: selected.provider, model: selected.model } });
+        } catch {
+          return Response.json({ error: '裁判模型不可用' }, { status: 400 });
+        }
+      }
+      if (input.selection || parts.length !== 3 || !managed.test(parts[0]) || parts[1] !== 'workspaces' || !/^run-[0-9]+$/u.test(parts[2])) {
         return Response.json({ error: '该会话不属于评测工作区' }, { status: 403 });
+      }
+      if (input.measure === true) {
+        const session = ctx.sessions.get(sessionId);
+        if (!session) return Response.json({ error: '评测会话已关闭' }, { status: 404 });
+        return Response.json({ tokens: ctx.tokenMeter.measure(session).totalTokens });
       }
       if (!text(user) || !text(assistant)) return Response.json({ error: '无效的历史消息' }, { status: 400 });
       for (const [id, value] of pending) if (value.expires < Date.now()) pending.delete(id);

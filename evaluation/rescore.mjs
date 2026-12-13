@@ -8,6 +8,9 @@ import { gradeRows, judgingModels, scoringVersion } from './scoring.mjs';
 import { summary } from './metrics.mjs';
 import { renderReport } from './report.mjs';
 import { connectWeb } from './web.mjs';
+import { judgeId } from './plans.mjs';
+import { verifiedCopy } from './paper.mjs';
+import { independentJudge } from './judge.mjs';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 const read = (dir, name) => readFile(join(dir, name), 'utf8');
@@ -30,9 +33,10 @@ async function previousQuestions(manifest) {
   ]])));
 }
 
-async function main(source, output) {
+async function main(source, output, requestedJudge) {
   const prior = JSON.parse(await read(source, 'summary.json'));
   if (prior.webSources) throw new Error('请逐组重新评分，再合并对照组。');
+  const paper = prior.paperId ? await verifiedCopy(source, prior.paperId) : null;
   const [rows, turns] = await Promise.all(['cases.jsonl', 'turns.jsonl'].map(file => read(source, file).then(jsonl)));
   const needsQuestion = rows.some(row => row.status === 'ok' && !row.question);
   const originals = needsQuestion ? await previousQuestions(prior).catch(() => new Map()) : new Map();
@@ -50,11 +54,15 @@ async function main(source, output) {
 
   let host;
   try {
-    const url = process.env.DSH_WEB_START_URL;
+    const url = prior.mode === 'mock' ? undefined : process.env.DSH_WEB_START_URL;
     if (url) host = await connectWeb(url);
     await mkdir(output, { recursive: true, mode: 0o700 });
-    const graded = await gradeRows(prepared, host ? webJudge(host, output, 120000) : undefined, scoreProgress);
-    const manifest = { ...prior, schemaVersion: 3, scoringVersion, judgeModels: judgingModels(graded),
+    if (paper) await writeFile(join(output, 'paper.json'), paper, { mode: 0o600 });
+    const judgeModel = judgeId(requestedJudge ?? prior.judgeModel);
+    const judge = host ? independentJudge(judgeModel, prior.models ?? [prior.provider + '/' + prior.model],
+      selection => webJudge(host, output, 120000, selection)) : undefined;
+    const graded = await gradeRows(prepared, judge, scoreProgress);
+    const manifest = { ...prior, schemaVersion: 3, scoringVersion, judgeModel, judgeModels: judgingModels(graded),
       rescoredFrom: source, startedAt: new Date().toISOString() };
     const values = summary(manifest.variants, graded, turns);
     await Promise.all([
@@ -68,6 +76,7 @@ async function main(source, output) {
       }),
     ]);
     console.log('Report: ' + join(output, 'report.md'));
+    if (values.groups.some(group => group.valid < group.runs)) process.exitCode = 1;
   } finally {
     await host?.close();
   }
