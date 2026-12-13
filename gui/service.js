@@ -13,9 +13,7 @@ export function setupService(request, onChange) {
     const idle = ['stopped', 'failed'].includes(state);
     const locked = pending || busy || running;
     const input = get('webUrl');
-    const web = get('mode').value === 'web';
-    get('service-box').hidden = !web && (idle || !state);
-    input.disabled = !web || !idle;
+    input.disabled = !idle;
     get('service-start').disabled = !idle || locked;
     get('service-open').disabled = !connected() || Boolean(pending);
     get('service-open').textContent = pending === 'open' ? '打开中…' : '打开 DSH ↗';
@@ -27,9 +25,8 @@ export function setupService(request, onChange) {
     }[state] || '检查中';
     get('service-tip').textContent = error || openMessage || (connected()
       ? '点击“打开 DSH”在默认浏览器中核对模型和插件。关闭评测程序会停止此服务。'
-      : info.portable ? (state === 'starting' ? '正在启动本机外部 Harness…' : '启动已安装的外部 Harness，或手动连接本机服务。')
-      : state === 'starting' ? '首次启动可能需要下载，请稍候。'
-      : '优先使用本机版本，缺少时由 npm 下载兼容版本。');
+      : state === 'starting' ? '正在启动本机 Harness…'
+      : '使用本机已安装的 Harness。模型、账号和插件均在 Harness 中设置。');
     get('manual').hidden = !idle;
   }
   async function sync(action) {
@@ -74,7 +71,7 @@ export function setupService(request, onChange) {
       if (tools.portable) {
         status.textContent = 'Windows 便携版 · Bun ' + tools.engine + ' · ' + tools.python;
         get('commands').textContent = (tools.harness ? '已检测到外部 DSH。' : '未检测到外部 DSH。可手动连接已经运行的 Harness Web，或将 dsh.exe / dsh.cmd 的目录加入 PATH 后重启。')
-          + '评测工具无需 Node.js。离线演示无需账号或 Harness。使用过的目录可能包含登录信息，请勿转发。';
+          + '评测工具无需 Node.js。请在 Harness 中管理账号、模型和插件。';
         return;
       }
       const html = await (await fetch('/setup.html')).text();

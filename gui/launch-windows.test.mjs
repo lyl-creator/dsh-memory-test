@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
@@ -48,9 +49,15 @@ test('Windows guardian termination stops the GUI and an active evaluation', {
     });
     closed.then(() => reject(new Error(stderr || 'launcher exited before startup')), reject);
   });
+  // Hold a loopback Web handshake open while checking the launcher job tree.
+  const fixture = createServer(() => {});
+  fixture.listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  t.after(() => { fixture.closeAllConnections(); fixture.close(); });
   const response = await fetch(address + '/api/runs', {
     method: 'POST', headers: { Origin: address, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ dataset: 'builtin', mode: 'mock', cli, limit: 8, repeat: 2 }),
+    body: JSON.stringify({ dataset: 'builtin', mode: 'web', webGroup: 'native',
+      webUrl: 'http://127.0.0.1:' + fixture.address().port + '/?token=fixture', limit: 8, repeat: 2 }),
   });
   assert.equal(response.status, 202);
   let tree;

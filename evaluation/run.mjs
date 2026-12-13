@@ -81,7 +81,6 @@ export function readCases(contents) {
 function argumentsForRun(args, preview = false) {
   const { values } = parseArgs({ args, options: {
     help: { type: 'boolean', short: 'h' },
-    'offline-demo': { type: 'boolean' },
     'dsh-cli': { type: 'string' },
     'plugin-dir': { type: 'string' },
     mode: { type: 'string', default: 'mock' },
@@ -222,7 +221,7 @@ function argumentsForRun(args, preview = false) {
   }
   return {
     web, harnessHome: resolve(values['harness-home'] ?? process.env.DSH_HOME ?? join(homedir(), '.dsh')),
-    demo: values['offline-demo'], executable: values['dsh-cli'], pluginDirectory, variants, mode: values.mode, provider,
+    executable: values['dsh-cli'], pluginDirectory, variants, mode: values.mode, provider,
     model: values.model ?? 'fixture', reasoningEffort: values.reasoning,
     cases: resolve(values.longmemeval ?? values.timlmembench ?? values.cases ?? (values['long-replay'] ? longReplayCases : defaultCases)),
     datasetName: values['dataset-name'], experiment: values.experiment?.trim(), historyMode, probePlan, judgeModel,
@@ -285,7 +284,7 @@ export async function runCase(harness, root, config, variant, test, repetition) 
     await mkdir(root, { recursive: true });
     await Promise.all(test.assets.map(name => copyFile(join(dirname(config.cases), name), join(root, name))));
   }
-  const run = config.demo ? {} : config.web ? await harness.create(root, variant.id, test.id) : await configureRun(harness, root, variant, config);
+  const run = config.web ? await harness.create(root, variant.id, test.id) : await configureRun(harness, root, variant, config);
   const records = [];
   const calls = [];
   const questions = [];
@@ -303,11 +302,7 @@ export async function runCase(harness, root, config, variant, test, repetition) 
     const forceCompaction = config.compaction === 'fixed'
       && (check?.compact ?? (!scheduledCompaction && check?.needsMemory === true));
     scheduledCompaction ||= forceCompaction;
-    const turn = error ? null : config.demo ? {
-      session: 'demo', answer: check ? check.expected.find(value => test.turns.slice(0, index)
-        .some(item => item.text.includes(value))) ?? '未知' : '已记录',
-      records: [{ type: 'user', seq: number, session: 'demo' }, { type: 'call', purpose: 'conversation', model: 'demo' }],
-    } : config.web ? await harness.turn(run, {
+    const turn = error ? null : config.web ? await harness.turn(run, {
       prompt, forceCompaction, timeout: config.timeout, assistant, threshold: config.compactionThreshold,
     }) : await runTurn(run, {
       number, session, prompt, forceCompaction, threshold: config.compactionThreshold,
@@ -507,14 +502,7 @@ async function main() {
       if (config.judgeModel && !bridge.judge) throw new Error('请用新版回放与独立裁判命令重启 Harness Web。');
     }
     const pluginDirectory = config.variants.some(variant => variant.memory || variant.lexical) ? config.pluginDirectory : undefined;
-    if (config.demo) {
-      if (config.mode !== 'mock' || config.cases !== defaultCases || config.variants.length !== 1
-        || config.variants[0].id !== 'native' || config.probePlan || config.compactionThreshold || config.compaction !== 'natural')
-        throw new Error('离线演示仅支持内置短用例和原文匹配。');
-      config.variants = [{ id: 'demo' }];
-      config.datasetName = '离线演示 · 未调用模型或 Harness';
-    }
-    const harness = config.demo ? { version: '未使用' } : webHost ?? await stageHarness(root, config.executable, pluginDirectory, config.codeBuddy);
+    const harness = webHost ?? await stageHarness(root, config.executable, pluginDirectory, config.codeBuddy);
     const modelSha256 = config.memory.modelPath ? digest(await readFile(config.memory.modelPath)) : null;
     await mkdir(dirname(config.output), { recursive: true });
     await mkdir(config.output, { mode: 0o700 });

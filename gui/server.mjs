@@ -297,9 +297,11 @@ async function judgementPage(root, output, summary, url, size = 16) {
   return { items, total, page, size };
 }
 
-export function createEvaluationServer({ outputRoot = join(repository, 'data', 'gui-runs'),
+export function createEvaluationServer({ allowFixtureRuns = false, outputRoot = join(repository, 'data', 'gui-runs'),
   datasetRoot = join(repository, 'data', 'datasets'), paperRoot = join(outputRoot, '..', 'papers') } = {}) {
   const harness = managedHarness(repository, outputRoot);
+  const preferences = join(outputRoot, '..', 'theme.txt');
+  const themes = new Set(['system', 'light', 'dark']);
   const runs = new Map();
   const library = datasetLibrary(repository, datasetRoot);
   let maintenanceBusy = false;
@@ -324,14 +326,20 @@ export function createEvaluationServer({ outputRoot = join(repository, 'data', '
         && !(process.env.DSH_EVAL_PORTABLE === '1' && url.pathname === '/setup.html')) {
         const [file, contentType] = assets.get(url.pathname);
         let content = await readFile(file);
-        if (url.pathname === '/' && process.env.DSH_EVAL_PORTABLE === '1') {
-          content = content.toString().replace('<html ', '<html data-portable="true" ')
-            .replace('data/eval-harness/node_modules/@deepseek-ai/dsh/lib/bin.js', 'auto')
-            .replace('Harness CLI 路径', '外部 Harness · auto 自动查找或填写 lib/bin.js')
-            .replace('本地试跑', '离线演示').replace('模拟模型 · 无需登录', '不调用 Harness 或模型');
+        if (url.pathname === '/') {
+          const value = await readFile(preferences, 'utf8').catch(() => 'system');
+          if (themes.has(value)) content = content.toString().replace('data-theme="system"', 'data-theme="' + value + '"');
         }
         response.writeHead(200, { 'Content-Type': contentType });
         return response.end(content);
+      }
+      if (request.method === 'POST' && url.pathname === '/api/theme') {
+        if (request.headers.origin !== origin) return json(response, 403, { error: '请从本机页面更改主题' });
+        const { theme } = await readParameters(request);
+        if (!themes.has(theme)) return json(response, 400, { error: '未知界面主题' });
+        await mkdir(join(outputRoot, '..'), { recursive: true });
+        await writeFile(preferences, theme, 'utf8');
+        return json(response, 200, { theme });
       }
       if (request.method === 'GET' && url.pathname === '/api/environment') {
         return json(response, 200, await environment());
@@ -417,6 +425,9 @@ export function createEvaluationServer({ outputRoot = join(repository, 'data', '
         if (running() || maintenanceBusy) return json(response, 409, { error: '已有评测在运行' });
         const id = randomUUID();
         const output = join(outputRoot, id);
+        if (config.mode !== 'web' && !(allowFixtureRuns && config.mode === 'mock')) {
+          return json(response, 400, { error: '请连接本机 DeepSeek Harness 进行评测。' });
+        }
         const item = library.dataset(config.dataset);
         let managed;
         if (item && item.id !== 'timlmembench') {
@@ -433,15 +444,13 @@ export function createEvaluationServer({ outputRoot = join(repository, 'data', '
         }
         const preview = url.pathname === '/api/paper';
         if (!preview && config.mode === 'web' && !config.webUrl?.trim()) config.webUrl = harness.link();
-        const demo = !preview && process.env.DSH_EVAL_PORTABLE === '1' && config.demo === true;
-        const settings = demo ? { mode: 'mock', dataset: 'builtin', limit: 1, repeat: 1, groups: 'native', cli: 'auto' } : preview ? {
+        const settings = preview ? {
           dataset: config.dataset, dataPath: config.dataPath, limit: config.limit, repeat: 1,
           mode: managed ? 'web' : 'mock', cli: 'unused', webUrl: 'preview', webGroup: 'native',
           historyMode: config.historyMode, probeMode: 'paper', pointCount: config.pointCount,
           preload: 'utterances', abstention: config.abstention,
         } : config;
         const args = buildRunArgs(settings, output, managed);
-        if (demo) args.push('--offline-demo');
         if (settings.probeMode === 'paper') args.push('--paper-root', paperRoot);
         if (preview) {
           maintenanceBusy = true;

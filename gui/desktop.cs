@@ -21,6 +21,9 @@ internal sealed class EvaluationWindow : Form
     private bool closing;
     private bool active;
 
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr handle, int attribute, ref int value, int size);
+
     [STAThread]
     private static void Main()
     {
@@ -68,7 +71,6 @@ internal sealed class EvaluationWindow : Form
         var vars = server.StartInfo.EnvironmentVariables;
         vars["DSH_EVAL_PYTHON"] = Path.Combine(root, "runtime", "python", "python.exe");
         vars["DSH_EVAL_PORTABLE"] = "1";
-        vars["DSH_HOME"] = Path.Combine(root, "data", "dsh-home");
         vars.Remove("DSH_WEB_START_URL");
         vars.Remove("NODE_OPTIONS");
         vars.Remove("NODE_PATH");
@@ -154,7 +156,13 @@ internal sealed class EvaluationWindow : Form
                     Process.Start(new ProcessStartInfo(link.AbsoluteUri) { UseShellExecute = true });
             };
             web.WebMessageReceived += (s, e) => {
-                if (e.Source == origin + "/") active = e.WebMessageAsJson == "true";
+                if (e.Source != origin + "/") return;
+                string message = e.WebMessageAsJson;
+                if (message == "\"dark\"" || message == "\"light\"") {
+                    int dark = message == "\"dark\"" ? 1 : 0;
+                    if (DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)) != 0)
+                        DwmSetWindowAttribute(Handle, 19, ref dark, sizeof(int));
+                } else if (message == "true" || message == "false") active = message == "true";
             };
             web.Settings.IsStatusBarEnabled = false;
             web.Settings.AreBrowserAcceleratorKeysEnabled = false;

@@ -68,7 +68,7 @@ el('paper-auto').onclick = () => {
 
 function settings() {
   return {
-    dataset: el('dataset').value, mode: el('mode').value === 'web' ? 'web' : 'local',
+    dataset: el('dataset').value, mode: 'web',
     limit: Number(el('limit').value), pointCount: count.value ? Number(count.value) : null,
     dataPath: el('dataPath').disabled ? undefined : el('dataPath').value,
     historyMode: el('historyMode').disabled ? undefined : el('historyMode').value,

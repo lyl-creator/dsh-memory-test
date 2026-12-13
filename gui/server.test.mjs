@@ -51,7 +51,7 @@ test('diagnostic settings distinguish Web batches and isolated B/C replays', () 
 
 test('GUI previews the same paper for A/B/C, changes the count and runs the pinned copy', { timeout: 90000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-试卷-'));
-  const server = createEvaluationServer({ outputRoot: join(root, 'runs'), paperRoot: join(root, 'papers') });
+  const server = createEvaluationServer({ allowFixtureRuns: true, outputRoot: join(root, 'runs'), paperRoot: join(root, 'papers') });
   t.after(async () => {
     server.closeAllConnections();
     await new Promise(done => server.close(done));
@@ -307,7 +307,7 @@ test('Web question skips use empty selections and apply only to the active evalu
 
 test('local GUI starts and reports one-query LongMemEval runs', { skip: !cli, timeout: 60000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh GUI 测试-'));
-  const server = createEvaluationServer({ outputRoot: root });
+  const server = createEvaluationServer({ allowFixtureRuns: true, outputRoot: root });
   t.after(async () => {
     server.closeAllConnections();
     await new Promise((done, fail) => server.close(error => error ? fail(error) : done()));
@@ -394,7 +394,7 @@ test('dataset cache deletion and history deletion preserve Harness workspaces', 
   const origin = 'http://127.0.0.1:' + server.address().port;
   const get = path => fetch(origin + path).then(response => response.json());
   const remove = (path, source = origin) => fetch(origin + path, { method: 'DELETE', headers: { Origin: source } });
-  assert.match((await get('/api/datasets')).replayCommand, /^node '.+launch-replay\.mjs'$/u);
+  assert.match((await get('/api/datasets')).replayCommand, /^dsh web --patch '.+replay-web\.patch\.json'$/u);
   assert.equal((await get('/api/datasets')).items.find(row => row.id === dataset).ready, true);
   assert.equal((await remove('/api/datasets/' + dataset, 'http://other')).status, 403);
   assert.equal((await remove('/api/datasets/' + dataset)).status, 200);
@@ -497,4 +497,33 @@ test('Windows managed DSH authenticates locally, hides its link and closes only 
   for (let i = 0; i < 60 && service.status().state === 'stopping'; i++) await setTimeout(100);
   assert.equal(service.status().state, 'stopped');
   await assert.rejects(fetch(new URL(link).origin, { signal: AbortSignal.timeout(3000) }));
+});
+
+test('the GUI only starts local Harness Web runs and persists validated theme choices', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'theme-test-'));
+  const server = createEvaluationServer({ outputRoot: join(root, 'runs') });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const page = () => fetch(origin).then(r => r.text());
+  const post = (url, data, source = origin) => fetch(origin + url, {
+    method: 'POST', headers: { Origin: source, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+  const html = await page();
+  assert.match(html, /data-theme="system"/u);
+  assert.doesNotMatch(html, /模型运行模式|CodeBuddy|DeepSeek API|本地试跑|离线演示/u);
+  for (const mode of ['mock', 'live', 'codebuddy']) {
+    assert.equal((await post('/api/runs', { mode, dataset: 'builtin', limit: 1, repeat: 1, cli: 'ignored' })).status, 400);
+  }
+  assert.equal((await post('/api/theme', { theme: 'dark' }, 'http://other')).status, 403);
+  assert.equal((await post('/api/theme', { theme: 'invalid' })).status, 400);
+  for (const theme of ['dark', 'light', 'system']) {
+    assert.equal((await post('/api/theme', { theme })).status, 200);
+    assert.ok((await page()).includes('data-theme="' + theme + '"'));
+  }
 });

@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { installedHarness, portable } from '../evaluation/external.mjs';
+import { installedHarness } from '../evaluation/external.mjs';
 
 const system = join(process.env.SystemRoot || 'C:\\Windows', 'System32');
 const powershell = join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -50,7 +50,7 @@ async function localPort() {
   });
 }
 
-// The guardian owns only the DSH process tree, including npm on first use.
+// The guardian owns only the DSH process tree, never a manually connected session.
 const guardian = [
   "$ErrorActionPreference = 'Stop'",
   'Add-Type -LiteralPath $env:DSH_EVAL_JOB',
@@ -78,12 +78,11 @@ export function managedHarness(repository, outputRoot) {
     }
   }
   async function launch(job) {
-    const launcher = portable ? await installedHarness() : process.execPath;
+    const launcher = await installedHarness() || (!process.env.DSH_EVAL_HARNESS && await installedHarness({
+      PATH: join(repository, 'data', 'eval-harness', 'node_modules', '.bin'),
+    }));
     if (!launcher) throw new Error('未找到外部 Harness');
-    const { args, reused } = portable
-      ? { args: ['web', '--patch', join(repository, 'evaluation', 'replay-web.patch.json')], reused: true }
-      : await (await import('../evaluation/launch-replay.mjs')).resolveReplayLaunch();
-    if (!reused) args.splice(2, 0, '--yes');
+    const args = ['web', '--patch', join(repository, 'evaluation', 'replay-web.patch.json')];
     const port = await localPort();
     if (job !== current) return;
     args.push('--no-open', '--port', String(port), '--host', '127.0.0.1');
@@ -134,8 +133,7 @@ export function managedHarness(repository, outputRoot) {
       const job = current = {};
       job.timer = setTimeout(() => stop('启动超时，请检查 Harness 安装和环境配置。'), 120000);
       launch(job).catch(() => {
-        if (job === current) stop(process.env.DSH_EVAL_PORTABLE === '1'
-          ? '未找到外部 dsh.exe 或 dsh.cmd。请将它的目录加入 PATH 后重新打开，或展开手动连接。' : '未能启动 DSH，请打开环境检查，确认已安装 Node.js 和 npm。');
+        if (job === current) stop('未找到本机 dsh.exe 或 dsh.cmd。请将它的目录加入 PATH 后重新打开，或展开手动连接。');
       });
     },
     link() {

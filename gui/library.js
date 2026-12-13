@@ -1,4 +1,4 @@
-export function setupLibrary({ dataset, mode, request, onSelection, onRefresh }) {
+export function setupLibrary({ dataset, request, onSelection, onRefresh }) {
   const el = id => document.getElementById(id);
   const family = el('library-family');
   const picker = el('library-dataset');
@@ -76,7 +76,6 @@ export function setupLibrary({ dataset, mode, request, onSelection, onRefresh })
         const current = available.find(row => row.id === previous.get(name)) ?? available[0];
         const option = new Option(name, current.id);
         option.dataset.managed = name;
-        option.disabled = mode.value !== 'web';
         dataset.add(option);
         if (previous.get(name) === selected) dataset.value = current.id;
       }
@@ -122,7 +121,6 @@ export function setupLibrary({ dataset, mode, request, onSelection, onRefresh })
   });
   select.addEventListener('click', () => {
     if (picker.value !== 'timlmembench') {
-      mode.value = 'web';
       const option = [...dataset.options].find(opt => opt.dataset.managed === family.value);
       option.disabled = false;
       option.value = picker.value;

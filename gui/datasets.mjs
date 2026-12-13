@@ -51,11 +51,7 @@ export function datasetLibrary(repository, root) {
     ? (await Promise.all(['sessions.jsonl', 'questions.jsonl', 'governance_cases_v1.jsonl', 'splits.json']
       .map(name => exists(join(directory(id), name))))).every(Boolean)
     : await exists(local(id));
-  const launcher = join(repository, 'evaluation', 'launch-replay.mjs');
-  const quoted = process.platform === 'win32' ? launcher.replaceAll("'", "''") : launcher.replaceAll("'", "'\\''");
-  const command = process.env.DSH_EVAL_PORTABLE === '1'
-    ? "dsh web --patch '" + join(repository, 'evaluation', 'replay-web.patch.json').replaceAll("'", "''") + "'"
-    : "node '" + quoted + "'";
+  const command = "dsh web --patch '" + join(repository, 'evaluation', 'replay-web.patch.json').replaceAll("'", "''") + "'";
 
   async function download(id) {
     if (!dataset(id)) throw new Error('未知数据集');

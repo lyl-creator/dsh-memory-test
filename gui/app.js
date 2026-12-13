@@ -7,8 +7,31 @@ import { datasetLabel, historyLabel, showDashboard } from './results.js';
 const byId = id => document.getElementById(id);
 const form = byId('settings');
 const dataset = byId('dataset');
-const groups = byId('groups');
-const mode = byId('mode');
+const theme = byId('theme');
+theme.value = document.documentElement.dataset.theme;
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+function syncTheme() {
+  const dark = theme.value === 'system' ? systemTheme.matches : theme.value === 'dark';
+  document.documentElement.dataset.palette = dark ? 'dark' : 'light';
+  window.chrome?.webview?.postMessage(dark ? 'dark' : 'light');
+}
+systemTheme.addEventListener('change', syncTheme);
+syncTheme();
+theme.onchange = async () => {
+  const previous = document.documentElement.dataset.theme;
+  document.documentElement.dataset.theme = theme.value;
+  syncTheme();
+  theme.disabled = true;
+  try {
+    await request('/api/theme', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ theme: theme.value }),
+    });
+  } catch {
+    theme.value = document.documentElement.dataset.theme = previous;
+    syncTheme();
+    showError('主题设置无法保存，请检查程序目录是否可写。');
+  } finally { theme.disabled = false; }
+};
 const compaction = byId('compaction');
 for (const tokens of thresholds) {
   byId('pressure-options').append(new Option('额外阈值 · ' + tokens / 1024 + 'K Token', String(tokens)));
@@ -54,21 +77,17 @@ function previewPlan() {
   byId('pointInterval').parentElement.hidden = full;
   byId('pointCount').closest('.field-row').hidden = custom;
   const judge = byId('judgeModel');
-  const mock = mode.value === 'mock';
   const code = enabled && type.value === 'scheduled';
-  judge.disabled = mock || code;
-  byId('judge-fields').hidden = mock;
+  judge.disabled = code;
   const independent = !judge.disabled && judge.value.trim() !== '';
   byId('judge-note').textContent = code ? '定距编号按唯一答案自动评分，无需调用裁判。'
-    : independent ? (mode.value === 'web' ? '一键启动已包含裁判支持。' : '') + '选用不同的模型。调用失败将保留待复核，不回退到被测模型。'
+    : independent ? '一键启动已包含裁判支持。' + '选用不同的模型。调用失败将保留待复核，不回退到被测模型。'
       : '仅评分时另开会话，不重置被测对话。留空沿用被测模型，也可指定其他模型。';
   const recorded = item?.exactReplay && (!item.switchReplay || byId('historyMode').value === 'recorded');
-  byId('replay-command').hidden = mode.value !== 'web' || !(recorded || independent);
+  byId('replay-command').hidden = !(recorded || independent || thresholds.includes(Number(compaction.value)));
   const controlled = ['builtin', 'lifecycle', 'long-replay'].includes(dataset.value) && !enabled;
   byId('interference-field').hidden = byId('extraTurns').disabled = !controlled;
-  byId('experiment-options').hidden = mode.value !== 'web' && !controlled;
-  byId('experiment-options').querySelector('summary').textContent = mode.value === 'web'
-    ? controlled ? '实验批次与干扰轮次' : '实验批次' : '干扰轮次';
+  byId('experiment-options').querySelector('summary').textContent = controlled ? '实验批次与干扰轮次' : '实验批次';
   const preview = byId('probe-preview');
   type.setCustomValidity('');
   list.setCustomValidity('');
@@ -105,22 +124,17 @@ function previewPlan() {
 }
 
 function reflectOptions() {
-  const long = dataset.value === 'longmemeval';
-  const timl = dataset.value === 'timlmembench';
-  const web = mode.value === 'web';
   library?.syncScale();
   const choice = library?.item(dataset.value);
   const type = byId('probeMode');
-  for (const option of type.options) option.disabled = long && !['original','paper'].includes(option.value);
   if (lastDataset !== dataset.value) {
     const previous = library?.item(lastDataset);
     if (choice?.switchReplay && !previous?.switchReplay) type.value = 'paper';
     else if (previous?.switchReplay && !choice?.switchReplay && type.value === 'paper') type.value = 'original';
-    if (long && type.selectedOptions[0].disabled) type.value = 'original';
     lastDataset = dataset.value;
   }
   const historyMode = byId('historyMode');
-  historyMode.disabled = !web || !choice?.switchReplay;
+  historyMode.disabled = !choice?.switchReplay;
   byId('history-fields').hidden = historyMode.disabled;
   const limit = byId('limit');
   limit.max = choice?.cases || 500;
@@ -128,74 +142,13 @@ function reflectOptions() {
   const singleCase = choice?.cases === 1 || ['long-replay', 'lifecycle', 'longds-netflix'].includes(dataset.value);
   byId('limit').readOnly = singleCase;
   if (singleCase) byId('limit').value = '1';
-  byId('experiment-field').hidden = !web;
-  byId('experiment').disabled = !web;
-  byId('extraction-field').hidden = long;
-  byId('extraction').disabled = long || web;
-  const path = byId('dataPath');
-  byId('limit-label').textContent = long ? '用例数' : choice?.cases ? '会话数 · 最多 ' + choice.cases : '会话数';
-  if (long && !path.value) path.value = 'data/longmemeval_oracle.json';
-  if (dataset.value === 'cases' && path.value === 'data/longmemeval_oracle.json') path.value = '';
-  byId('dataset-file').hidden = dataset.value !== 'cases' && !long;
-  byId('dataset-link').hidden = !long;
-  path.disabled = byId('dataset-file').hidden;
+  byId('limit-label').textContent = choice?.cases ? '会话数 · 最多 ' + choice.cases : '会话数';
+  byId('dataPath').disabled = byId('dataset-file').hidden = dataset.value !== 'cases';
   previewPlan();
-  byId('preload-fields').hidden = !long;
   const managed = choice && choice.id !== 'timlmembench';
-  byId('replay-fields').hidden = compaction.disabled = long;
   const fixed = compaction.querySelector('[value=fixed]');
   fixed.hidden = fixed.disabled = Boolean(managed);
   if (managed && compaction.value === 'fixed') compaction.value = 'natural';
-  const entries = long ? [
-    ['', '自动 · 有插件时运行全量历史 / BM25 / DSH'],
-    ['full-context', '仅全量历史'],
-    ['full-context,full', '全量历史 / DSH'],
-    ['full-context,bm25,full', '全量历史 / BM25 / DSH'],
-    ['full-context,native,bm25,full', '四组 · 加入无记忆原生组'],
-  ] : [
-    ['', dataset.value === 'long-replay' || timl
-      ? '自动 · 有插件时运行 A / B / C' : '自动 · 有插件时运行原生 / DSH'],
-    ['native,float,full', 'A 原生 / B 浮点余弦 / C DSH'],
-    ['float,full', 'B 浮点余弦 / C DSH · 对比编码'],
-    ['native', '仅原生 Harness'],
-    ['native,full', '原生 / DSH'],
-    ['native,full,no-gate,native-compaction', '四组 · 加入门控与压缩消融'],
-  ];
-  const previous = groups.value;
-  groups.replaceChildren(...entries.map(([value, label]) => new Option(label, value)));
-  if (entries.some(([value]) => value === previous)) groups.value = previous;
-}
-
-function reflectMode() {
-  const web = mode.value === 'web';
-  const isolated = byId('isolated-fields');
-  isolated.hidden = web;
-  for (const element of isolated.querySelectorAll('input, select')) element.disabled = web;
-  const advanced = byId('isolated-advanced');
-  advanced.hidden = web;
-  for (const field of advanced.querySelectorAll('input, select')) field.disabled = web;
-  byId('web-fields').hidden = !web;
-  service.update(currentRun?.status === 'running');
-  byId('webGroup').disabled = !web;
-  for (const option of dataset.querySelectorAll('[data-managed]')) option.disabled = !web;
-  if (!web && dataset.selectedOptions[0]?.dataset.managed) dataset.value = 'long-replay';
-  reflectOptions();
-  const single = dataset.querySelector('[value=longmemeval]');
-  single.disabled = web;
-  if (web && dataset.value === 'longmemeval') {
-    dataset.value = 'long-replay';
-    reflectOptions();
-  }
-  const codebuddy = mode.value === 'codebuddy';
-  const model = byId('model');
-  byId('live-fields').hidden = web || mode.value === 'mock';
-  model.required = !web && mode.value !== 'mock';
-  byId('codebuddy-fields').hidden = !codebuddy;
-  byId('harnessHome').disabled = !codebuddy;
-  byId('api-hint').hidden = codebuddy;
-  if (!model.value || ['deepseek-flash', 'deepseek-v4.1-flash'].includes(model.value)) {
-    model.value = codebuddy ? 'deepseek-v4.1-flash' : 'deepseek-flash';
-  }
 }
 
 function showError(message) {
@@ -313,13 +266,8 @@ form.addEventListener('submit', async event => {
     params.pointInterval = Number(params.pointInterval);
   }
   if (params.judgeModel) params.judgeModel = params.judgeModel.trim();
-  if (params.mode !== 'web') {
-    params.topK = Number(params.topK);
-    params.contextBytes = Number(params.contextBytes);
-  }
-  params.abstention = byId('abstention').checked;
   try {
-    if (params.mode === 'web' && !service.connected() && !params.webUrl?.trim()) {
+    if (!service.connected() && !params.webUrl?.trim()) {
       byId('service-start').focus();
       throw new Error('请先启动 DSH，连接后核对模型和插件组别。');
     }
@@ -455,7 +403,6 @@ function validWebUrl() {
 
 function updateGuide() {
   previewPlan();
-  const web = mode.value === 'web';
   const limit = Number(compaction.value);
   const controlled = !compaction.disabled && thresholds.includes(limit);
   byId('replay-fields').classList.toggle('controlled', controlled);
@@ -463,8 +410,8 @@ function updateGuide() {
     ? '每轮提交前，若当前上下文估算达到 ' + limit.toLocaleString('zh-CN') + ' Token，就请求 Harness 压缩一次。原生策略仍可提前触发，模型窗口不变。'
     : compaction.value === 'fixed' ? '按试题标注位置请求压缩，不按 Token 数触发。'
       : '由 Harness 决定何时压缩。选择额外阈值可提前触发压缩，模型窗口大小不变。';
-  const valid = web && (service.connected() || validWebUrl());
-  byId('webUrl').setCustomValidity(web && byId('webUrl').value && !valid ? '请使用含 token 的本机 Harness 启动链接。' : '');
+  const valid = service.connected() || validWebUrl();
+  byId('webUrl').setCustomValidity(byId('webUrl').value && !valid ? '请使用含 token 的本机 Harness 启动链接。' : '');
   const item = library?.item(dataset.value);
   const liveHistory = item?.switchReplay && byId('historyMode').value === 'live';
   if (item?.lengths) {
@@ -480,10 +427,9 @@ function updateGuide() {
   if (currentRun && currentRun.status !== 'idle') return;
   const custom = !byId('dataset-file').hidden;
   const selected = input => input.selectedOptions[0]?.textContent ?? '';
-  const model = { web: 'Harness Web', mock: '本地模拟', live: 'DeepSeek API', codebuddy: 'CodeBuddy' }[mode.value];
   byId('run-title').textContent = item?.label ?? selected(dataset).split(' · ')[0];
-  byId('run-detail').textContent = [model, byId('limit').value + (dataset.value === 'longmemeval' ? ' 个用例' : ' 段会话'),
-    '重复 ' + byId('repeat').value + ' 次', web ? selected(byId('webGroup')).slice(0, 1) + ' 组' : selected(groups).split(' · ')[0],
+  byId('run-detail').textContent = ['本机 Harness', byId('limit').value + ' 段会话',
+    '重复 ' + byId('repeat').value + ' 次', selected(byId('webGroup')).slice(0, 1) + ' 组',
     controlled ? '额外压缩阈值 ' + limit / 1024 + 'K' : ''].filter(Boolean).join('   /   ');
   const checks = byId('checks');
   checks.replaceChildren();
@@ -514,18 +460,11 @@ function updateGuide() {
   row(available, custom ? '数据文件' : '评测数据', custom ? byId('dataPath').value || '请填写数据文件路径'
     : item?.ready ? item.label + ' 已下载' : dataset.value === 'timlmembench' ? '首次运行会自动下载，也可提前下载。' : selected(dataset),
     custom ? '填写路径' : '数据集库', custom ? 'dataPath' : 'open-library');
-  if (web) {
-    row(valid, 'Harness Web', service.connected() ? '本机 DSH 已连接，请核对模型。'
+  row(valid, '本机 Harness', service.connected() ? '本机 DSH 已连接，请核对模型。'
       : valid ? '手动链接将在评测时验证。' : '启动本机 DSH 即可自动连接。',
       service.connected() ? '打开 DSH' : valid ? '查看链接' : '启动 DSH',
       service.connected() ? 'service-open' : valid ? 'webUrl' : 'service-start');
-    row(true, '对照组', selected(byId('webGroup')) + '，请核对 Harness 中的实际状态。', '切换组别', 'webGroup');
-  } else {
-    row(Boolean(byId('cli').value.trim()), model, mode.value === 'mock' ? '使用本机 Harness，Token 用量为估算值。' : '将调用真实模型，请确认模型和登录配置。', '查看设置', 'mode');
-    const needsPlugin = groups.value.split(',').some(id => id && !['native', 'full-context'].includes(id));
-    const missing = needsPlugin && !byId('plugin').value.trim();
-    row(!missing, '对照组', missing ? '所选组别需要填写待测插件目录。' : selected(groups), missing ? '填写目录' : '切换组别', missing ? 'plugin' : 'groups');
-  }
+  row(true, '对照组', selected(byId('webGroup')) + '，请核对 Harness 中的实际状态。', '切换组别', 'webGroup');
   byId('check-count').textContent = ready + ' / 3 项已配置';
   status.textContent = ready === 3 ? '就绪' : '待配置';
   const diagnostic = dataset.value === 'lifecycle' && byId('probeMode').value === 'original';
@@ -559,41 +498,12 @@ byId('open-history').onclick = () => {
   byId('history').showModal();
   void refreshHistory();
 };
-byId('quick').onclick = async () => {
-  if (document.documentElement.dataset.portable) {
-    showError('');
-    start.disabled = byId('quick').disabled = true;
-    try {
-      const result = await request('/api/runs', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ demo: true, dataset: 'builtin', mode: 'mock' }),
-      });
-      active = result.id;
-      sessionStorage.setItem('dsh-evaluation-run', active);
-      await follow(active);
-    } catch (error) {
-      showError(error.message);
-      start.disabled = false;
-    } finally { byId('quick').disabled = false; }
-    return;
-  }
-  mode.value = 'mock';
-  dataset.value = 'builtin';
-  byId('probeMode').value = 'original';
-  byId('limit').value = byId('repeat').value = '1';
-  byId('cli').value = byId('cli').defaultValue;
-  byId('extraTurns').value = '';
-  reflectMode();
-  groups.value = 'native';
-  updateGuide();
-  start.focus();
-};
 byId('diagnose').onclick = () => {
   dataset.value = 'lifecycle';
   byId('probeMode').value = 'original';
   byId('extraTurns').value = '';
   byId('compaction').value = 'fixed';
-  reflectMode();
+  reflectOptions();
   updateGuide();
   dataset.focus();
 };
@@ -614,9 +524,8 @@ dataset.addEventListener('change', () => {
   reflectOptions();
 });
 byId('historyMode').addEventListener('change', reflectOptions);
-mode.addEventListener('change', reflectMode);
-library = setupLibrary({ dataset, mode, request, onSelection: () => { reflectMode(); resetView(); }, onRefresh: updateGuide });
-reflectMode();
+library = setupLibrary({ dataset, request, onSelection: () => { reflectOptions(); resetView(); }, onRefresh: updateGuide });
+reflectOptions();
 updateGuide();
 active = sessionStorage.getItem('dsh-evaluation-run');
 if (active) follow(active);
