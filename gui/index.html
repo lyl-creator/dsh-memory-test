@@ -51,6 +51,13 @@
   <dialog class="panel library" id="setup" aria-labelledby="setup-title">
     <div class="section-top"><h2 id="setup-title">Windows 环境检查</h2><button class="close" type="button" aria-label="关闭">×</button></div>
     <p id="tool-state" role="status"></p>
+    <div class="section-top installation-title"><h3>本机 Harness</h3><button class="secondary" id="scan-harness" type="button">重新检测</button></div>
+    <div id="installation-list"></div>
+    <p class="hint" id="installation-help"></p>
+    <div class="plugin-status">
+      <span id="plugin-state" role="status">启动时检查插件兼容性</span>
+      <button type="button" class="secondary" id="plugin-check" disabled>检查插件</button>
+    </div>
     <div id="commands"></div>
   </dialog>
   <dialog class="panel history" id="history" aria-labelledby="history-title">
@@ -166,8 +173,13 @@
         </div>
         <section class="service-box" id="service-box">
           <div class="section-top"><strong>本机 DeepSeek Harness</strong><span id="service-state" role="status">检查中</span></div>
+          <div class="service-version">
+            <label class="visually-hidden" for="harness-choice">选择本机 Harness 版本</label>
+            <select id="harness-choice" disabled><option>正在检测安装…</option></select>
+            <button type="button" class="service-link" id="harness-details">详情</button>
+          </div>
           <div class="library-actions">
-            <button type="button" class="secondary primary" id="service-start">启动 DSH</button>
+            <button type="button" class="secondary primary" id="service-start" disabled>启动 DSH</button>
             <button type="button" class="secondary" id="service-open" title="在默认浏览器中打开 DeepSeek Harness" disabled>打开 DSH ↗</button>
             <button type="button" class="secondary danger" id="service-stop" disabled>停止</button>
           </div>

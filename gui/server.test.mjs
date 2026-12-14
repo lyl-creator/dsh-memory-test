@@ -1,4 +1,5 @@
 import { managedHarness } from './harness.mjs';
+import { discoverHarness, harnessCatalog, pluginNotice } from './installations.mjs';
 import { setupService } from './service.js';
 import { reportHtml } from './pdf.mjs';
 import assert from 'node:assert/strict';
@@ -475,6 +476,51 @@ test('PDF escapes dataset text and separates missing observations from zero scor
   }
 });
 
+test('desktop detection, path deduplication, explicit overrides and persisted choices', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'Harness 版本 '));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const app = join(root, 'Programs', 'DeepSeek Harness');
+  const bin = join(app, 'resources', 'runtime', 'cli', 'bin');
+  const local = join(root, 'data', 'eval-harness', 'node_modules');
+  const pkg = join(local, '@deepseek-ai', 'dsh');
+  const project = join(local, '.bin', 'dsh.cmd');
+  for (const dir of [bin, pkg, join(local, '.bin')]) await mkdir(dir, { recursive: true });
+  for (const path of [project, join(app, 'DeepSeek Harness.exe'), join(bin, 'dsh.cmd')]) await writeFile(path, '');
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({name:'@deepseek-ai/dsh',version:'0.2.2-rc.5'}));
+  const env = { LOCALAPPDATA:root, PATH:'"' + bin + '"' };
+  const records = [{InstallLocation:app,DisplayVersion:'0.3.0-rc.1'}];
+  const discover = () => discoverHarness(root, env, records);
+  assert.equal((await discoverHarness(root, {LOCALAPPDATA:root}, [])).items[0].source, '官网桌面版');
+  const { items, preferred } = await discover();
+  assert.deepEqual(items.map(i=>i.version), ['0.3.0-rc.1','0.2.2-rc.5']);
+  assert.equal(preferred, items[0].id);
+  env.DSH_EVAL_HARNESS = project;
+  assert.equal((await discover()).preferred,items[1].id);
+  env.DSH_EVAL_HARNESS = join(root,'unknown.cmd');
+  assert.equal((await discover()).invalidOverride,true);
+  delete env.DSH_EVAL_HARNESS;
+  const output = join(root, 'runs');
+  const first = harnessCatalog(root, output, discover);
+  await assert.rejects(first.select(project));
+  await first.select(items[1].id);
+  assert.equal(await readFile(join(root,'harness-choice.txt'),'utf8'),items[1].id);
+  const next = harnessCatalog(root, output, discover);
+  await next.load();
+  assert.equal(next.selected().path,project);
+  await rm(project);
+  await next.load(true);
+  assert.equal(next.selected(),undefined);
+  assert.match(next.snapshot().installations.missing,/失效/u);
+  await next.select('auto');
+  assert.equal(next.selected().id,preferred);
+});
+
+test('plugin checks expose a flag only, ignoring unrelated log lines', () => {
+  assert.equal(pluginNotice('dsh: skipping profile bundle "fixture": reason'),true);
+  assert.equal(pluginNotice('Plugin @test/example@1.0.0 is incompatible with dsh 0.3.0-rc.1'),true);
+  assert.equal(pluginNotice('http://127.0.0.1:3020/?token=fixture'),false);
+});
+
 test('GUI service and PDF actions require same origin, and missing connections do not start runs', async t => {
   const server = createEvaluationServer();
   server.listen(0, '127.0.0.1');
@@ -485,7 +531,8 @@ test('GUI service and PDF actions require same origin, and missing connections d
     method: 'POST', headers: { Origin: source, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   const pdf = '/api/runs/00000000-0000-0000-0000-000000000000/pdf';
-  for (const path of ['/api/harness/start', '/api/harness/stop', '/api/harness/open', pdf]) {
+  for (const path of ['/api/harness/start', '/api/harness/stop', '/api/harness/open',
+    '/api/harness/check', '/api/harness/select', '/api/harness/refresh', pdf]) {
     assert.equal((await post(path, 'http://other')).status, 403);
   }
   assert.equal((await post(pdf, origin)).status, 404);
@@ -494,7 +541,10 @@ test('GUI service and PDF actions require same origin, and missing connections d
   const response = await post('/api/runs', origin, { dataset: 'builtin', mode: 'web', webGroup: 'native' });
   assert.equal(response.status, 400);
   assert.match((await response.json()).error, /启动 DSH/u);
-  assert.deepEqual(await (await fetch(origin + '/api/harness')).json(), { state: 'stopped', error: '', busy: false });
+  assert.equal((await post('/api/harness/select',origin,{id:'C:\\example\\dsh.cmd'})).status,400);
+  const { installations, ...status } = await (await fetch(origin + '/api/harness')).json();
+  assert.ok(Array.isArray(installations.items));
+  assert.deepEqual(status, { state: 'stopped', error: '', busy: false });
 });
 
 test('Open DSH survives a background poll and allows retry after browser launch fails', async t => {
@@ -537,14 +587,21 @@ test('Open DSH survives a background poll and allows retry after browser launch 
 test('Windows managed DSH authenticates locally, hides its link and closes only its own listener', {
   skip: process.platform !== 'win32' || !cli, timeout: 60000,
 }, async t => {
-  const service = managedHarness(process.cwd(), 'data/gui-runs');
+  const root = await mkdtemp(join(tmpdir(), 'dsh-service-'));
+  const service = managedHarness(process.cwd(), join(root,'runs'), dir => discoverHarness(dir, {PATH:''}, []));
+  t.after(() => rm(root, {recursive:true,force:true}));
   t.after(() => service.stop());
   service.start();
   service.stop();
   service.start();
   service.start();
   for (let i = 0; i < 350 && service.status().state === 'starting'; i++) await setTimeout(100);
-  assert.deepEqual(service.status(), { state: 'ready', error: '' });
+  const {installations,plugins,...status} = service.status();
+  assert.deepEqual(status, { state: 'ready', error: '' });
+  assert.equal(plugins.checked,true);
+  assert.equal(installations.items[0].source,'项目本地版');
+  assert.ok(!JSON.stringify(service.status()).includes('?token='));
+  await assert.rejects(service.configure('auto'), /停止/u);
   const link = service.link();
   const response = await fetch(link, { redirect: 'manual' });
   assert.equal(response.status, 303);

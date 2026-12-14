@@ -4,18 +4,21 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 export const portable = process.env.DSH_EVAL_PORTABLE === '1';
 const file = async value => stat(value).then(item => item.isFile(), () => false);
 
-// Only execute the user's own DSH launcher. The evaluator never installs a CLI.
-export async function installedHarness(env = process.env) {
-  if (env.DSH_EVAL_HARNESS) {
-    const path = env.DSH_EVAL_HARNESS;
-    return isAbsolute(path) && /[\\/]dsh\.(exe|cmd)$/i.test(path) && await file(path) ? path : null;
+export function pathLaunchers(env) {
+  const paths = [];
+  for (const entry of (env.PATH ?? env.Path ?? '').split(delimiter)) {
+    const dir = entry.trim().replace(/^"(.*)"$/, '$1');
+    if (!isAbsolute(dir) || /^[/\\]{2}/.test(dir)) continue;
+    for (const name of ['dsh.exe', 'dsh.cmd']) paths.push(join(dir, name));
   }
-  for (const dir of (env.PATH ?? env.Path ?? '').split(delimiter)) {
-    if (!isAbsolute(dir)) continue;
-    for (const name of ['dsh.exe', 'dsh.cmd']) {
-      const path = join(dir, name);
-      if (await file(path)) return path;
-    }
+  return paths;
+}
+
+// Isolated CLI runs require a full package tree. Desktop discovery is for Web only.
+export async function installedHarness(env = process.env) {
+  const paths = env.DSH_EVAL_HARNESS ? [env.DSH_EVAL_HARNESS] : pathLaunchers(env);
+  for (const path of paths) {
+    if (isAbsolute(path) && /[\\/]dsh\.(exe|cmd)$/i.test(path) && await file(path)) return path;
   }
   return null;
 }

@@ -365,16 +365,27 @@ export function createEvaluationServer({ allowFixtureRuns = false, outputRoot = 
         return json(response, 200, { theme });
       }
       if (request.method === 'GET' && url.pathname === '/api/environment') {
-        return json(response, 200, await environment());
+        const [tools] = await Promise.all([environment(), harness.load()]);
+        return json(response, 200, { ...tools, harness: Boolean(harness.status().installations.selectedId) });
       }
       const service = () => ({ ...harness.status(), busy: running() || maintenanceBusy });
-      if (request.method === 'GET' && url.pathname === '/api/harness') return json(response, 200, service());
-      if (request.method === 'POST' && /^\/api\/harness\/(start|stop|open)$/u.test(url.pathname)) {
+      if (request.method === 'GET' && url.pathname === '/api/harness') {
+        await harness.load();
+        return json(response, 200, service());
+      }
+      if (request.method === 'POST' && /^\/api\/harness\/(start|stop|open|check|select|refresh)$/u.test(url.pathname)) {
         if (request.headers.origin !== origin) return json(response, 403, { error: '请从本机页面管理 DSH' });
+        const choosing = url.pathname.endsWith('/select');
+        const id = choosing ? (await readParameters(request)).id : undefined;
+        if (choosing && typeof id !== 'string') return json(response, 400, { error: '请选择 Harness 安装。' });
         if (url.pathname.endsWith('/open')) await harness.open();
         else if (running() || maintenanceBusy) return json(response, 409, { error: '请等待当前任务结束' });
-        else if (url.pathname.endsWith('/start')) harness.start();
-        else harness.stop();
+        else if (choosing || url.pathname.endsWith('/refresh')) {
+          maintenanceBusy = true;
+          try { await harness.configure(id); }
+          finally { maintenanceBusy = false; }
+        } else if (url.pathname.endsWith('/stop')) harness.stop();
+        else harness.start(url.pathname.endsWith('/check'));
         return json(response, 200, service());
       }
       if (request.method === 'GET' && url.pathname === '/api/datasets') {

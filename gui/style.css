@@ -316,6 +316,19 @@ form .scale-head label:not(.checkbox) { margin: 0; }
 .controlled #compaction { border-color: #94adf6; }
 .service-box .secondary { padding-inline: 9px; min-height: 34px; }
 .service-box #service-stop, #remove-run { margin: 0 0 0 auto; }
+.service-version, .plugin-status, .installation-title { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.service-version #harness-choice { min-height: 35px; font-size: .82rem; padding: 6px 7px; }
+.service-link { flex: none; color: var(--accent-dark); font-size: .79rem; font-weight: 600; border: none; background: none; padding: 4px 1px; }
+.service-link:hover { text-decoration: underline; }
+.service-link:disabled { color: var(--muted); opacity: .7; cursor: default; }
+.plugin-status { justify-content: space-between; color: var(--muted); line-height: 1.45; border-top: 1px solid var(--line); padding-top: 12px; font-size: .85rem; }
+.plugin-status .secondary { flex: none; }
+#setup .installation-title h3 { margin: 0; }
+#installation-list > div { padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; margin-top: 9px; font-size: .87rem; }
+#installation-list .selected { background: var(--tint); border-color: var(--accent); }
+#installation-list .hint { user-select: text; overflow-wrap: anywhere; margin-top: 4px; }
+#commands { margin-top: 12px; font-size: .85rem; line-height: 1.6; }
+#service-tip { overflow-wrap: anywhere; }
 #service-state { color: var(--muted); font-size: .81rem; }
 #service-state[data-state=ready] { color: #04765a; font-weight: bold; }
 #service-state[data-state=failed] { color: var(--warning); }

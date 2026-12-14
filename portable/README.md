@@ -2,7 +2,7 @@
 
 下载 [最新 Release](https://github.com/lyl-creator/dsh-memory-test/releases/latest) 的 `DSH-Memory-Windows-x64.zip` 并完整解压到可写的本地短路径。双击文件夹里的 `DSH-Memory.exe`。Windows 10 / 11 x64 需保留系统自带的 .NET Framework 和 Windows PowerShell。无需安装开发工具。没有 WebView2 时使用默认浏览器，PDF 导出使用 Edge 或 Chrome。请为 ZIP 和解压目录预留至少 500 MB，另为数据集和记录留出空间。
 
-GUI 只连接本机 Harness，右上角可选择浅色、深色或跟随系统。评测请另备 DeepSeek Harness 0.2.2-rc.5，使用自己的账号和模型授权，按需下载数据集。插件组需要自行安装或指定待测插件。请参阅[使用说明](guide.txt)。使用过的目录可能包含登录信息和会话记录，分享时请使用原始 ZIP。
+GUI 只连接本机 Harness，右上角可选择浅色、深色或跟随系统。评测请另备 DeepSeek Harness，可使用官网 Windows 桌面版或本机命令行版。使用自己的账号和模型授权，按需下载数据集。插件组需要自行安装或指定待测插件。请参阅[使用说明](guide.txt)。使用过的目录可能包含登录信息和会话记录，分享时请使用原始 ZIP。
 
 ## 维护者构建
 

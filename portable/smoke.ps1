@@ -1,7 +1,8 @@
 # Run from PowerShell 7 after building the ZIP. Uses only the extracted app and Windows commands.
+param([string]$Archive)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-$zip = Join-Path $repo 'dist\DSH-Memory-Windows-x64.zip'
+$zip = if ($Archive) { (Resolve-Path -LiteralPath $Archive).Path } else { Join-Path $repo 'dist\DSH-Memory-Windows-x64.zip' }
 if ((Get-FileHash $zip).Hash -ne ((Get-Content "$zip.sha256") -split ' ')[0]) { throw 'ZIP checksum mismatch' }
 $target = New-Item -ItemType Directory -Path (Join-Path $repo ("data\试用 " + [guid]::NewGuid().ToString('N').Substring(0,6)))
 $root = Join-Path $target 'DSH-Memory'
@@ -37,7 +38,11 @@ try {
     $page = (Invoke-WebRequest $origin).Content
     if (!$page.Contains('id="theme"') -or $page.Contains('模型运行模式') -or $page.Contains('node_modules')) { throw 'Invalid portable UI' }
     $tools = Invoke-RestMethod "$origin/api/environment"
-    if (!$tools.portable -or !$tools.engine -or $tools.harness -or $tools.python -notlike 'Python 3.*') { throw 'Missing portable runtime' }
+    if (!$tools.portable -or !$tools.engine -or $tools.python -notlike 'Python 3.*') { throw 'Missing portable runtime' }
+    $catalog = (Invoke-RestMethod "$origin/api/harness").installations
+    if (!$page.Contains('id="harness-choice"') -or !$catalog -or $tools.harness -ne [bool]$catalog.selectedId) { throw 'Invalid Harness discovery' }
+    if ($catalog.items | Where-Object { $_.source -eq '项目本地版' }) { throw 'Unexpected bundled Harness' }
+    Write-Output "External installations found: $($catalog.items.Count)"
     Write-Output "Window OK, Bun $($tools.engine), $($tools.python)"
     if ((Invoke-RestMethod "$origin/api/runs").items.Count) { throw 'Found history on first launch' }
     foreach ($theme in 'dark','light','system') {

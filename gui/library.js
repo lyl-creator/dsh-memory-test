@@ -80,7 +80,9 @@ export function setupLibrary({ dataset, request, onSelection, onRefresh }) {
         if (previous.get(name) === selected) dataset.value = current.id;
       }
       syncScale();
-      el('replay-launch').value = result.replayCommand;
+      const command = el('replay-launch');
+      command.dataset.command = result.replayCommand;
+      command.value = result.replayCommand.replace(/^dsh\b/, () => command.dataset.launcher || 'dsh');
       if (selected !== dataset.value) onSelection();
       render();
       onRefresh();

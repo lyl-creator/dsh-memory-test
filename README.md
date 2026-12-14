@@ -13,7 +13,8 @@
 完整解压到可写目录，打开 DSH-Memory 文件夹，双击 **DSH-Memory.exe**。适用于 Windows 10 / 11 x64。便携评测工具内置 Bun 和 Python，运行时不依赖 Node.js、npm 或 Electron。GitHub 自动生成的 Source code 压缩包只含源码。
 
 - GUI 只连接本机已安装的 DeepSeek Harness。右上角可选择浅色、深色或跟随系统，主题偏好保存在 `data/theme.txt`。
-- 真实评测需要另备 DeepSeek Harness。可手动连接本机 Harness Web，或将 dsh.cmd 或 dsh.exe 所在目录加入 PATH 后重开工具，点「启动 DSH」和「打开 DSH」。外部 Harness 自身的运行要求仍然适用。请使用自己的模型授权和待测插件。
+- 真实评测需要另备 DeepSeek Harness。安装官网 Windows 桌面版后可直接点击「启动 DSH」。首次自动选择优先使用官网桌面版，其次查找 PATH 和项目本地安装。已显式设置的 `DSH_EVAL_HARNESS` 在自动模式下优先。仍可手动连接本机 Harness Web。
+- 多个版本共存时，在「本机 DeepSeek Harness」选择安装，停止服务后可切换。点击「详情」查看版本、来源和启动路径，也可重新检测或检查插件。固定选择仅在本机保存安装路径的摘要，安装失效时需要重选。请使用自己的模型授权和待测插件。
 - 启动 DSH 时沿用本机 Harness 的设置。数据集和报告保存在解压目录中。分享时请发送原始 ZIP。
 - [构建、校验和测试说明](portable/README.md)
 

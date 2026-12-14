@@ -517,10 +517,13 @@ function updateGuide() {
   row(available, custom ? '数据文件' : '评测数据', custom ? byId('dataPath').value || '请填写数据文件路径'
     : item?.ready ? item.label + ' 已下载' : dataset.value === 'timlmembench' ? '首次运行会自动下载，也可提前下载。' : selected(dataset),
     custom ? '填写路径' : '数据集库', custom ? 'dataPath' : 'open-library');
-  row(valid, '本机 Harness', service.connected() ? '本机 DSH 已连接，请核对模型。'
-      : valid ? '手动链接将在评测时验证。' : '启动本机 DSH 即可自动连接。',
-      service.connected() ? '打开 DSH' : valid ? '查看链接' : '启动 DSH',
-      service.connected() ? 'service-open' : valid ? 'webUrl' : 'service-start');
+  const host = service.selected();
+  const hostLabel = host ? [host.source, host.version].filter(Boolean).join(' ') : '';
+  const waiting = { starting: '正在启动 Harness…', stopping: '正在停止 Harness…', checking: '正在检查插件兼容性…' }[service.state()];
+  row(valid, '本机 Harness', waiting || (service.connected() ? hostLabel + ' 已连接，请核对模型。'
+    : valid ? '手动链接将在评测时验证。' : host ? '将启动 ' + hostLabel : '请核对本机安装或手动连接。'),
+    waiting ? '查看详情' : service.connected() ? '打开 DSH' : valid ? '查看链接' : host ? '启动 DSH' : '环境检查',
+    waiting ? 'harness-details' : service.connected() ? 'service-open' : valid ? 'webUrl' : host ? 'service-start' : 'open-setup');
   row(true, '对照组', selected(byId('webGroup')) + '，请核对 Harness 中的实际状态。', '切换组别', 'webGroup');
   byId('check-count').textContent = ready + ' / 3 项已配置';
   status.textContent = ready === 3 ? '就绪' : '待配置';

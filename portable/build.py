@@ -27,7 +27,7 @@ SOURCES = {
         questions.mjs replay-web.mjs replay-web.patch.json report.mjs rescore.mjs reviewed-adapters.mjs
         reviewed-chat.mjs reviewed.mjs reviewed/index.json reviewed/questions.json run.mjs scoring.mjs
         timlmembench.mjs web.mjs web_client.py web-compare.mjs fixtures/lifecycle.jsonl fixtures/long-replay.jsonl""",
-    "gui": """app.js datasets.mjs harness.mjs index.html library.js memory.svg paper.js pdf.mjs
+    "gui": """app.js datasets.mjs harness.mjs installations.mjs index.html library.js memory.svg paper.js pdf.mjs
         report.mjs results.js server.mjs service.js style.css theme.js windows-job.cs""",
 }
 PRIVATE = re.compile(rb"sk-[a-zA-Z0-9_-]{28,}|gh[pousr]_[a-zA-Z0-9]{25,}|github_pat_[a-zA-Z0-9_]{30,}|"
