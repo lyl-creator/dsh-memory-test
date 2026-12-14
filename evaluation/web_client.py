@@ -1,5 +1,6 @@
 """Replay evaluation turns over an already-running local Harness Web host."""
 
+import http.client
 import http.cookiejar
 import json
 import os
@@ -30,6 +31,9 @@ class Harness:
                 or url.username or url.password or url.path not in ("", "/")
                 or not urllib.parse.parse_qs(url.query).get("token")):
             raise HarnessError("请填写 dsh web 终端打印的本机启动链接，链接中带有 token")
+        self.local = threading.local()
+        self.transport = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        self.authority = url.netloc
         self.created = {}
         self.inflight = None
         self.cancelled = threading.Event()
@@ -48,6 +52,36 @@ class Harness:
         self.cookie = socket_request.get_header("Cookie")
         if not self.cookie:
             raise HarnessError("Harness Web 未接受该启动链接")
+
+    def request_json(self, path, body=None, timeout=10, *, readonly=False):
+        # One socket per thread: cancellation must never wait for the turn's connection.
+        headers = {"Content-Type": "application/json", "Origin": self.origin, "Cookie": self.cookie}
+        payload = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        for attempt in range(2):
+            conn = getattr(self.local, "connection", None)
+            if conn is not None and time.monotonic() - self.local.last_used > 3:
+                conn.close()
+                conn = None
+            if conn is None:
+                conn = self.transport(self.authority, timeout=timeout)
+                self.local.connection = conn
+            conn.timeout = timeout
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
+            try:
+                conn.request("GET" if body is None else "POST", path, payload, headers)
+                with conn.getresponse() as response:
+                    raw = response.read()
+                    self.local.last_used = time.monotonic()
+                    if response.status != 200:
+                        raise urllib.error.HTTPError(path, response.status, response.reason, None, None)
+                    return json.loads(raw)
+            except (OSError, http.client.HTTPException) as error:
+                conn.close()
+                self.local.connection = None
+                # Retrying a prompt, create, or /compact could duplicate a committed action.
+                if attempt or not readonly or not isinstance(error, (ConnectionError, http.client.RemoteDisconnected)):
+                    raise
 
     def monitor(self, marker):
         # Runs in a daemon thread so a long session/wait cannot block cancellation.
@@ -88,14 +122,12 @@ class Harness:
     def call(self, endpoint, arguments, timeout=10):
         rpc_id = str(uuid.uuid4())
         payload = {"type": "client-request", "rpcId": rpc_id, "method": endpoint, "payload": {"args": arguments}}
-        request = urllib.request.Request(self.origin + "/api/" + endpoint, json.dumps(payload).encode(),
-                                         {"Content-Type": "application/json", "Origin": self.origin})
         try:
-            with self.http.open(request, timeout=timeout) as response:
-                data = json.load(response)
+            data = self.request_json("/api/" + endpoint, payload, timeout,
+                                     readonly=endpoint in ("session/state", "session/events", "session/wait"))
         except urllib.error.HTTPError as error:
             raise HarnessError(f"Harness Web {endpoint} 请求失败（HTTP {error.code}）") from error
-        except (urllib.error.URLError, TimeoutError, ValueError) as error:
+        except (OSError, http.client.HTTPException, ValueError) as error:
             raise HarnessError(f"Harness Web {endpoint} 连接失败或返回了无法识别的结果") from error
         if data.get("rpcId") != rpc_id or data.get("type") != "server-response":
             raise HarnessError("Harness Web 返回了无法识别的响应")
@@ -134,17 +166,14 @@ class Harness:
         self.session("rename", {"sessionId": session, "title": title})
         return {"session": session}
 
-    def replay(self, payload=None):
-        request = urllib.request.Request(self.origin + "/api/dsh-eval-replay",
-                                         json.dumps(payload).encode("utf-8") if payload is not None else None,
-                                         {"Content-Type": "application/json", "Origin": self.origin})
+    def replay(self, payload=None, timeout=10):
         try:
-            with self.http.open(request, timeout=10) as response:
-                data = json.load(response)
+            data = self.request_json("/api/dsh-eval-replay", payload, timeout,
+                                     readonly=payload is None or bool(payload.get("measure")))
             if payload is None and data.get("version") != 1:
                 raise ValueError("unsupported replay bridge")
             return data
-        except (urllib.error.URLError, TimeoutError, ValueError) as error:
+        except (OSError, http.client.HTTPException, ValueError) as error:
             if payload is None:
                 raise HarnessError("当前运行需要新版回放桥，请用评测工具重新启动 DSH。") from error
             if payload.get("measure"):
@@ -157,19 +186,44 @@ class Harness:
         request_id = str(uuid.uuid4())
         if assistant is None:
             return self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold)
-        self.replay({"sessionId": session, "requestId": request_id, "user": prompt, "assistant": assistant})
+        queued = self.replay({"sessionId": session, "requestId": request_id, "user": prompt,
+                              "assistant": assistant, "notify": True})
+        notify = queued.get("notify") is True
+        completed = False
         try:
-            result = self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold)
+            result = self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold, notify)
             if result["answer"] != assistant:
                 raise HarnessError("Harness 日志中的助手消息与原始回复不同")
+            completed = result.get("notification", False)
             return result
         finally:
-            try:
-                self.replay({"sessionId": session, "requestId": request_id, "cancel": True})
-            except HarnessError:
-                pass
+            if not completed:
+                try:
+                    self.replay({"sessionId": session, "requestId": request_id, "cancel": True})
+                except HarnessError:
+                    pass
 
-    def submit_turn(self, session, prompt, compact, timeout_ms, request_id, threshold):
+    def notified(self, session, request_id, after, remaining):
+        # A lost notification may only cause a history read, never another prompt.
+        try:
+            notice = self.replay({"sessionId": session, "requestId": request_id,
+                                  "waitMs": min(2000, remaining)}, timeout=min(3, remaining / 1000))
+            if notice.get("requestId") != request_id:
+                return None
+            events = [e for e in notice["events"] if e["seq"] > after]
+            if not events or notice["cursor"] != after + len(events):
+                return None
+            if any(e["seq"] != after + i for i, e in enumerate(events, 1)):
+                return None
+            users = [e["data"]["source"].get("rpcId") for e in events
+                     if e["type"] == "user/message" and e["data"].get("source", {}).get("kind") == "user"]
+            if users == [request_id] and any(e["type"] == "turn/end" for e in events):
+                return events
+        except (HarnessError, KeyError, TypeError, AttributeError):
+            pass
+        return None
+
+    def submit_turn(self, session, prompt, compact, timeout_ms, request_id, threshold, notify=False):
         state = self.session("state", {"sessionId": session})
         if state["running"] or state.get("queue") or state.get("pendingInput"):
             raise HarnessError("评测会话有其他正在处理的输入")
@@ -193,7 +247,11 @@ class Harness:
         self.session("prompt", {"sessionId": session, "requestId": request_id, "mode": "queue",
                                 "content": [{"type": "text", "text": prompt}]})
         stop = time.monotonic() + timeout_ms / 1000
-        while True:
+        events = self.notified(session, request_id, after, timeout_ms) if notify else None
+        notified = events is not None
+        if notified:
+            cursor = events[-1]["seq"]
+        while not notified:
             if self.cancelled.is_set():
                 self.session("cancel", {"sessionId": session}, timeout=3)
                 raise HarnessError("评测已终止")
@@ -210,15 +268,18 @@ class Harness:
                     time.sleep(0.2)
                     continue
                 raise HarnessError("Harness 等待人工确认，请在客户端查看此评测会话")
-            events = self.events(session, after, waited["state"]["cursor"])
+            cursor = waited["state"]["cursor"]
+            events = self.events(session, after, cursor)
             if any(event["type"] == "turn/end" for event in events):
                 break
             time.sleep(0.1)
         if not any(event["type"] == "user/message" and event["data"].get("source", {}).get("rpcId") == request_id
                    for event in events):
             raise HarnessError("会话日志缺少本次输入，无法核对轮次")
-        self.created[session] = waited["state"]["cursor"]
+        self.created[session] = cursor
         result = project_turn(events, session, submitted)
+        if notify:
+            result["notification"] = notified
         if check:
             result["records"].insert(0, check)
         return result

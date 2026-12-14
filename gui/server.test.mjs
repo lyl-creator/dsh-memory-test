@@ -145,19 +145,21 @@ test('Python replays both history modes against local Harness Web with a fixture
     await writeFile(join(path, 'replay.jsonl'), JSON.stringify(record));
     await writeFile(join(path, 'info.json'), '{"cases":1,"lengths":[2]}');
     const adapter = join(host.staged, 'web-model.mjs');
+    const writes = join(root, 'write-events.jsonl');
     await cp(new URL('../evaluation/fixtures/web-model.mjs', import.meta.url), adapter);
     const patch = join(root, 'web.json');
     await writeFile(patch, JSON.stringify([
       { id: 'agent-default-model', config: { provider: 'memory-eval', model: 'fixture' } },
       { insert: [{ id: 'dsh-eval-replay', name: resolve('evaluation/replay-web.mjs') },
-        { id: 'memory-fixture', name: adapter }] },
+        { id: 'memory-fixture', name: adapter },
+        { id: 'write-probe', name: resolve('evaluation/fixtures/write-probe.mjs') }] },
     ]));
     const probe = tcpServer();
     probe.listen(0, '127.0.0.1');
     await once(probe, 'listening');
     const port = probe.address().port;
     await new Promise(done => probe.close(done));
-    const env = { ...process.env, DSH_HOME: join(root, 'home'), DSH_EVAL_REPLAY_ROOT: outputRoot,
+    const env = { ...process.env, DSH_HOME: join(root, 'home'), DSH_EVAL_REPLAY_ROOT: outputRoot, DSH_TEST_WRITES: writes,
       DSH_TELEMETRY_DISABLED: '1' };
     delete env.DEEPSEEK_API_KEY;
     const child = spawn(process.execPath, [host.cli, 'web', '--patch', patch,
@@ -226,6 +228,11 @@ test('Python replays both history modes against local Harness Web with a fixture
       assert.equal(new Set(turns.map(row => row.session)).size, 1);
       assert.equal(turns[0].answer, historyMode === 'live' ? '已收到。' : '好的，小星。');
       assert.equal(turns.at(-1).recordedAssistant, false);
+      assert.ok(turns.slice(0,-1).every(row => historyMode === 'recorded' ? row.notification : !row.notification));
+      const observed = (await readFile(writes, 'utf8')).trim().split('\n').map(JSON.parse)
+        .filter(row => row.session === turns[0].session);
+      assert.deepEqual(observed.map(row => row.text), record.turns.map(t => t.text));
+      assert.deepEqual(observed.map(row => row.seq), turns.map(t => t.events.find(e => e.type === 'user').seq));
       assert.equal(run.summary.groups[0].replay.contextWindow, 180000);
       assert.equal(turns.some(turn => turn.forceCompaction), false);
       const stats = run.summary.groups[0].replay;

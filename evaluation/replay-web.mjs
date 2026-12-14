@@ -9,6 +9,50 @@ const text = value => typeof value === 'string' && value.trim() && Buffer.byteLe
 export function apply(ctx) {
   const root = resolve(process.env.DSH_EVAL_REPLAY_ROOT ?? fileURLToPath(new URL('../data/gui-runs', import.meta.url)));
   const pending = new Map();
+  // Arm before the prompt: short turns can finish before the client starts waiting.
+  // This observer never blocks the Harness event loop or replaces a session write.
+  const watches = new Map();
+  function release(id, watch) {
+    if (!watch || watches.get(id) !== watch) return;
+    watches.delete(id);
+    clearTimeout(watch.expiry);
+    watch.signal(false);
+  }
+  ctx.on('session/event', (session, event) => {
+    const watch = watches.get(session.id);
+    if (!watch || watch.session !== session) return;
+    if (watch.events.length >= 512) return release(session.id, watch);
+    watch.events.push(event);
+    if (event.type === 'user/message' && event.data.source?.kind === 'user') {
+      if (event.data.source.rpcId !== watch.requestId || watch.matched) return release(session.id, watch);
+      watch.matched = true;
+    }
+    if (watch.matched && event.type === 'turn/end') watch.signal(true);
+  }, { global: true });
+
+  async function notification(sessionId, requestId, waitMs) {
+    const watch = watches.get(sessionId);
+    const fallback = () => Response.json({ fallback: true });
+    if (!watch || watch.requestId !== requestId) return fallback();
+    let timer;
+    try {
+      const agent = ctx.agents.get(sessionId);
+      if (!agent || agent.session !== watch.session) return fallback();
+      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(false), waitMs); });
+      if (!await Promise.race([watch.done, timeout])) return fallback();
+      // turn/end can precede post-turn hooks. Wait for the same idle barrier as
+      // session/wait, outside the event listener, before releasing the next turn.
+      if (!await Promise.race([agent.whenIdle().then(() => true), timeout])) return fallback();
+      if (watches.get(sessionId) !== watch || !watch.consumed || ctx.agents.get(sessionId) !== agent ||
+          agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return fallback();
+      return Response.json({ requestId, cursor: watch.session.seq - 1, events: watch.events });
+    } catch {
+      return fallback();
+    } finally {
+      clearTimeout(timer);
+      release(sessionId, watch);
+    }
+  }
   ctx.effect(() => ctx.connection.fetch.register({
     path: '/api/dsh-eval-replay', methods: ['GET', 'POST'], requestBody: 'buffered',
     async fetch(request) {
@@ -21,7 +65,12 @@ export function apply(ctx) {
       const existing = pending.get(sessionId);
       if (input.cancel === true) {
         if (existing?.requestId === requestId) pending.delete(sessionId);
+        const watch = watches.get(sessionId);
+        if (watch?.requestId === requestId) release(sessionId, watch);
         return Response.json({ cancelled: true });
+      }
+      if (Number.isInteger(input.waitMs) && input.waitMs > 0 && input.waitMs <= 2000) {
+        return notification(sessionId, requestId, input.waitMs);
       }
       const cwd = ctx.sessions.get(sessionId)?.header.cwd;
       const actual = cwd && await realpath(cwd).catch(() => null);
@@ -56,8 +105,18 @@ export function apply(ctx) {
       if (!text(user) || !text(assistant)) return Response.json({ error: '无效的历史消息' }, { status: 400 });
       for (const [id, value] of pending) if (value.expires < Date.now()) pending.delete(id);
       if (pending.has(sessionId)) return Response.json({ error: '该会话已有回放等待处理' }, { status: 409 });
+      const session = ctx.sessions.get(sessionId);
+      const notify = input.notify === true && Boolean(session);
+      if (notify) {
+        release(sessionId, watches.get(sessionId));
+        const { promise: done, resolve: signal } = Promise.withResolvers();
+        const watch = { session, requestId, done, signal, events: [], matched: false, consumed: false };
+        watch.expiry = setTimeout(() => release(sessionId, watch), 120_000);
+        watch.expiry.unref();
+        watches.set(sessionId, watch);
+      }
       pending.set(sessionId, { requestId, user, assistant, expires: Date.now() + 120_000 });
-      return Response.json({ queued: true });
+      return Response.json({ queued: true, notify });
     },
   }));
 
@@ -76,6 +135,8 @@ export function apply(ctx) {
     if (!last.content.some(block => block.type === 'text' && block.text === entry.user)) {
       throw new Error('评测用户消息与预置历史不一致');
     }
+    const watch = watches.get(request.sessionId);
+    if (watch?.requestId === entry.requestId) watch.consumed = true;
     const { assistant: message } = entry;
     yield { type: 'block-start', index: 0, blockType: 'text' };
     yield { type: 'text-delta', index: 0, text: message };
