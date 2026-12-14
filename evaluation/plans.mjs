@@ -1,3 +1,5 @@
+export const crossItems = 3;
+export const isCrossMode = mode => mode === 'cross-semantic' || mode === 'cross-scheduled';
 export const thresholds = [32768, 65536, 131072];
 
 export function compactionThreshold(value) {
@@ -15,7 +17,7 @@ export function makePlan(mode, count, interval, custom) {
     if (custom || interval != null) throw new Error('原文试卷不能同时指定固定距离');
     return { mode, count: count ?? null, version: 6 };
   }
-  if (!['scheduled', 'semantic', 'delayed'].includes(mode)) throw new Error('未知评分方式');
+  if (!isCrossMode(mode) && !['scheduled', 'semantic', 'delayed'].includes(mode)) throw new Error('未知记忆测试方案');
   const start = mode === 'delayed' ? 0 : 1;
   let distances;
   if (custom) {
@@ -32,16 +34,21 @@ export function makePlan(mode, count, interval, custom) {
     || d > 20000 || (i && distances[i - 1] >= d))) {
     throw new Error('最多 50 个评分点，轮数须递增且在 ' + start + '–20000 之间。');
   }
+  if (isCrossMode(mode) && distances.length < 2) throw new Error('同题对照至少需要两个距离档位。');
   return { mode, distances, version: 1 };
 }
 
 // The first turn registers the facts. Each question also takes up one turn.
-export function fullHistoryDistances(lengths, count) {
+export function fullHistoryDistances(lengths, count, cross = false) {
   if (!lengths?.length || !lengths.every(n => Number.isSafeInteger(n) && n >= 0)) {
     throw new Error('请先选择有历史轮数的会话。');
   }
   if (!Number.isInteger(count) || count < 1 || count > 50) throw new Error('评分点数量须为 1–50 的整数');
   const longest = Math.max(...lengths);
+  if (cross) {
+    if (count > longest + 1) throw new Error('历史太短，请减少距离档数。');
+    return Array.from({ length: count }, (_, i) => Math.ceil((longest + 1) * (i + 1) / count)).join(',');
+  }
   return Array.from({ length: count }, (_, i) => Math.round(longest * (i + 1) / count) + i + 1).join(',');
 }
 

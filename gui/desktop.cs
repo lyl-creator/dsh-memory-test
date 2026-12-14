@@ -18,6 +18,9 @@ internal sealed class EvaluationWindow : Form
 #endif
     private readonly Process server = new Process();
     private readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill };
+    private readonly Label splash = new Label { Text = "正在启动评测服务…",
+        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter };
+    private bool dark;
     private bool closing;
     private bool active;
 
@@ -32,8 +35,38 @@ internal sealed class EvaluationWindow : Form
         Application.Run(new EvaluationWindow());
     }
 
+    private bool StartDark()
+    {
+        try {
+            var file = Path.Combine(root, "data", "theme.txt");
+            string theme = File.Exists(file) ? File.ReadAllText(file).Trim() : "system";
+            if (theme == "dark" || theme == "light") return theme == "dark";
+            return Convert.ToInt32(Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "AppsUseLightTheme", 1)) == 0;
+        } catch (Exception) { return false; }
+    }
+
+    private void SetPalette(bool isDark)
+    {
+        dark = isDark;
+        var background = dark ? Color.FromArgb(14, 21, 34) : Color.FromArgb(243, 246, 251);
+        BackColor = splash.BackColor = view.DefaultBackgroundColor = background;
+        ForeColor = splash.ForeColor = dark ? Color.FromArgb(232, 238, 249) : Color.FromArgb(32, 36, 60);
+        if (IsHandleCreated) SetTitleBar();
+    }
+
+    private void SetTitleBar()
+    {
+        int value = dark ? 1 : 0;
+        if (DwmSetWindowAttribute(Handle, 20, ref value, sizeof(int)) != 0)
+            DwmSetWindowAttribute(Handle, 19, ref value, sizeof(int));
+    }
+
     private EvaluationWindow()
     {
+        SetPalette(StartDark());
+        HandleCreated += (sender, e) => SetTitleBar();
         Text = "DSH 记忆评测";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
@@ -42,8 +75,8 @@ internal sealed class EvaluationWindow : Form
         if (area.Width <= 1440 || area.Height <= 950) WindowState = FormWindowState.Maximized;
         MinimumSize = new Size(740, 560);
         Controls.Add(view);
-        Controls.Add(new Label { Text = "正在启动评测服务…", TextAlign = ContentAlignment.MiddleCenter,
-            Dock = DockStyle.Fill, BackColor = Color.White });
+        Controls.Add(splash);
+        splash.BringToFront();
         FormClosing += (sender, e) => {
             if (active && MessageBox.Show(this, "关闭窗口会停止当前评测。确认退出？", Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -107,9 +140,15 @@ internal sealed class EvaluationWindow : Form
             var origin = await StartServer();
             if (closing) return;
             try {
-                var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(root, "data", "webview2"));
-                if (closing) return;
-                await view.EnsureCoreWebView2Async(environment);
+                // Set the browser's initial surface before its controller can paint about:blank.
+                const string key = "WEBVIEW2_DEFAULT_BACKGROUND_COLOR";
+                var previous = Environment.GetEnvironmentVariable(key);
+                try {
+                    Environment.SetEnvironmentVariable(key, BackColor.ToArgb().ToString("X8"));
+                    var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(root, "data", "webview2"));
+                    if (closing) return;
+                    await view.EnsureCoreWebView2Async(environment);
+                } finally { Environment.SetEnvironmentVariable(key, previous); }
             } catch (WebView2RuntimeNotFoundException) {
                 if (closing) return;
                 var open = new Button { Text = "在浏览器打开评测工具", Dock = DockStyle.Top, Height = 54 };
@@ -159,15 +198,21 @@ internal sealed class EvaluationWindow : Form
                 if (e.Source != origin + "/") return;
                 string message = e.WebMessageAsJson;
                 if (message == "\"dark\"" || message == "\"light\"") {
-                    int dark = message == "\"dark\"" ? 1 : 0;
-                    if (DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)) != 0)
-                        DwmSetWindowAttribute(Handle, 19, ref dark, sizeof(int));
+                    SetPalette(message == "\"dark\"");
                 } else if (message == "true" || message == "false") active = message == "true";
             };
             web.Settings.IsStatusBarEnabled = false;
             web.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            web.NavigationCompleted += (s, e) => {
+                if (closing || !splash.Visible) return;
+                if (!e.IsSuccess) {
+                    splash.Text = "评测页面加载失败，请关闭后重试。";
+                    return;
+                }
+                view.BringToFront();
+                splash.Hide();
+            };
             web.Navigate(origin + "/");
-            view.BringToFront();
             await server.StandardOutput.ReadToEndAsync();
             if (!closing) throw new Exception("本机评测服务已停止，请重新打开应用。");
         }

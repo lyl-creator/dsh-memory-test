@@ -33,7 +33,8 @@ export function compactionLabel(summary) {
 export function replayLabel(summary) {
   if (summary.protocol === 'longmemeval-single-turn') return '历史预载 · 单轮问答';
   const source = { recorded: '原角色回放', live: '实时对话' }[summary.historicalAssistant] || '多轮对话';
-  return [source, summary.probePlan?.mode === 'delayed' ? '分会话延时复测' : '段内连续提问',
+  return [source, summary.probePlan?.mode === 'delayed' ? '分会话延时复测'
+    : summary.probePlan?.mode.startsWith('cross-') ? '同题跨距离 · 每题每档独立会话' : '段内连续提问',
     compactionLabel(summary)].filter(Boolean).join(' · ');
 }
 

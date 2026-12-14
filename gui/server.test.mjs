@@ -203,7 +203,8 @@ test('Python replays both history modes against local Harness Web with a fixture
       const response = await fetch(origin + '/api/runs', { method: 'POST',
         headers: { Origin: origin, 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode: 'web', dataset: 'chat-112', webUrl,
-          webGroup: 'native', limit: 1, repeat: 1, historyMode, compactionThreshold, judgeModel: 'judge-fixture' }) });
+          webGroup: 'native', limit: 1, repeat: 1, historyMode, compactionThreshold,
+          archiveSessions: historyMode === 'recorded' && !pressure && !compactionThreshold, judgeModel: 'judge-fixture' }) });
       const { id } = await response.json();
       assert.ok(id);
       let run;
@@ -214,6 +215,9 @@ test('Python replays both history modes against local Harness Web with a fixture
       }
       assert.equal(run.status, 'completed', run.log);
       assert.equal(run.summary.historicalAssistant, historyMode);
+      if (historyMode === 'recorded' && !pressure && !compactionThreshold) {
+        assert.deepEqual(run.archive, { archived:2, total:2 }, run.log);
+      } else assert.equal(run.archive, null);
       assert.deepEqual(run.summary.judgeModels, ['memory-eval/judge-fixture'], run.log);
       assert.deepEqual(run.summary.models, ['memory-eval/fixture']);
       assert.equal(run.summary.groups[0].accuracy, 1);
@@ -238,6 +242,52 @@ test('Python replays both history modes against local Harness Web with a fixture
         assert.equal(run.summary.groups[0].coveredQuestions, 1);
       } else assert.equal(run.summary.groups[0].replay.compactionCount, 0);
     }
+    const start = await fetch(origin + '/api/runs', { method:'POST',
+      headers:{ Origin:origin, 'Content-Type':'application/json' },
+      body:JSON.stringify({ mode:'web', dataset:'chat-112', webUrl, webGroup:'native', archiveSessions:true,
+        historyMode:'recorded', limit:1, repeat:1, probeMode:'scheduled', distances:'10,100' }) });
+    const stopId = (await start.json()).id;
+    const task = origin + '/api/runs/' + stopId;
+    let stopped;
+    for (let i=0; i<150; i++) {
+      await setTimeout(100);
+      stopped = await (await fetch(task)).json();
+      if (stopped.turn || stopped.status !== 'running') break;
+    }
+    assert.ok(stopped.turn,stopped.log);
+    const stop = source => fetch(task + '/cancel', { method:'POST', headers:{ Origin:source } });
+    assert.equal((await stop('http://other')).status,403);
+    assert.equal((await stop(origin)).status,202);
+    assert.ok([200,202].includes((await stop(origin)).status));
+    for (let i=0; i<150; i++) {
+      await setTimeout(100);
+      stopped = await (await fetch(task)).json();
+      if (stopped.status !== 'running') break;
+    }
+    assert.equal(stopped.status,'cancelled',stopped.log);
+    assert.equal(stopped.summary,null);
+    assert.equal(stopped.archive,null);
+    const savedState = JSON.parse(await readFile(join(outputRoot,stopId,'run-state.json'),'utf8'));
+    assert.equal(savedState.status,'cancelled');
+    assert.ok(!JSON.stringify(savedState).includes(webUrl));
+    assert.equal((await (await fetch(origin+'/api/harness')).json()).busy,false);
+    const response = await fetch(origin + '/api/runs', { method:'POST',
+      headers:{ Origin:origin, 'Content-Type':'application/json' },
+      body:JSON.stringify({ mode:'web', dataset:'chat-112', webUrl, webGroup:'native',
+        historyMode:'recorded', limit:1, repeat:1, probeMode:'cross-scheduled', distances:'1,2' }) });
+    const { id } = await response.json();
+    assert.ok(id);
+    let matched;
+    for (let n=0; n<300; n++) {
+      await setTimeout(100);
+      matched = await (await fetch(origin + '/api/runs/' + id)).json();
+      if (matched.status !== 'running') break;
+    }
+    assert.equal(matched.status,'completed',matched.log);
+    assert.deepEqual(matched.summary.decay.map(p=>[p.distance,p.n]), [[1,3],[2,3]]);
+    const rows = (await readFile(join(outputRoot,id,'cases.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+    assert.equal(new Set(rows.map(r=>r.conversationId)).size,6);
+    assert.equal(new Set(rows.map(r=>r.sourceId)).size,3);
   });
 
 test('extra pressure is opt-in, excludes fixed triggers and never applies to preloaded histories', () => {
@@ -515,6 +565,7 @@ test('the GUI only starts local Harness Web runs and persists validated theme ch
     method: 'POST', headers: { Origin: source, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   });
   const html = await page();
+  assert.ok(html.indexOf('/theme.js') > 0 && html.indexOf('/theme.js') < html.indexOf('/style.css'));
   assert.match(html, /data-theme="system"/u);
   assert.doesNotMatch(html, /模型运行模式|CodeBuddy|DeepSeek API|本地试跑|离线演示/u);
   for (const mode of ['mock', 'live', 'codebuddy']) {

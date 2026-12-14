@@ -1,7 +1,7 @@
 import { setupService } from './service.js';
 import { setupLibrary } from './library.js';
 import { updatePaper, paperParams } from './paper.js';
-import { makePlan, judgeId, fullHistoryDistances, thresholds } from './plans.mjs';
+import { crossItems, makePlan, judgeId, fullHistoryDistances, thresholds } from './plans.mjs';
 import { datasetLabel, historyLabel, showDashboard } from './results.js';
 
 const byId = id => document.getElementById(id);
@@ -11,9 +11,7 @@ const theme = byId('theme');
 theme.value = document.documentElement.dataset.theme;
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
 function syncTheme() {
-  const dark = theme.value === 'system' ? systemTheme.matches : theme.value === 'dark';
-  document.documentElement.dataset.palette = dark ? 'dark' : 'light';
-  window.chrome?.webview?.postMessage(dark ? 'dark' : 'light');
+  window.applyEvaluationTheme();
 }
 systemTheme.addEventListener('change', syncTheme);
 syncTheme();
@@ -40,7 +38,7 @@ const start = byId('start');
 const status = byId('status');
 const alert = byId('form-error');
 const progress = byId('progress');
-const statusLabels = { idle: '就绪', running: '运行中', completed: '已完成', failed: '运行失败' };
+const statusLabels = { idle: '就绪', running: '运行中', cancelled: '已终止', completed: '已完成', failed: '运行失败' };
 const history = byId('run-history');
 let active;
 let currentRun;
@@ -49,6 +47,11 @@ let lastDataset;
 const service = setupService(request, () => {
   if (!currentRun || currentRun.status === 'idle') updateGuide();
 });
+
+function selectedPlan() {
+  const mode = byId('probeMode').value;
+  return ['semantic', 'scheduled'].includes(mode) && byId('cross-distance').checked ? 'cross-' + mode : mode;
+}
 
 function previewPlan() {
   const type = byId('probeMode');
@@ -59,6 +62,9 @@ function previewPlan() {
   const paper = type.value === 'paper';
   updatePaper(paper, lengths, request);
   const timed = enabled && !paper && type.value !== 'delayed';
+  const cross = selectedPlan().startsWith('cross-');
+  byId('cross-field').hidden = byId('cross-distance').disabled = !timed;
+  byId('pointCount').min = cross ? 2 : 1;
   const spacing = byId('spacing');
   const allowFull = timed && Boolean(item?.lengths?.length);
   spacing.querySelector('[value=full]').disabled = !allowFull;
@@ -69,7 +75,21 @@ function previewPlan() {
   automatic.disabled = !full;
   automatic.value = '';
   byId('original-plan').hidden = enabled || !item?.lengths?.length;
-  byId('full-history').textContent = '全程多点评分 · 每段 ' + (Number(byId('pointCount').value) || 4) + ' 道合成题';
+  byId('history-estimate').textContent = '';
+  byId('full-history').textContent = '改用全程多点 · 负责人和城市';
+  const notes = {
+    original: lengths ? '每段只问 1 道数据集原题，适合复现原题表现。'
+      : '沿用数据集自带的考题和评分点，题数由所选用例决定。',
+    paper: dataset.value === 'timlmembench' ? '优先保留标注题，再用复核题补充。'
+      : dataset.value.startsWith('mrcr-') ? '按出现次序找回指定的历史回复。重复历史分开选题。'
+      : '从原始对话中选取多道有证据的题，检查事实、人物关系和信息更新。',
+    semantic: '首轮登记合成项目，之后同时回忆负责人和交付城市，检验能否正确配对。',
+    scheduled: '首轮登记合成项目，之后按项目找回完整编号，检验精确记忆。',
+    delayed: '取每段首道记忆原题，在提问前插入不同轮数的无关备忘。每档独立回放，避免先前答案提示。',
+  };
+  byId('plan-note').textContent = notes[type.value] + (timed ? (cross
+    ? '每档考同一批 ' + crossItems + ' 个项目，便于比较距离影响。'
+    : '同一会话内每档考一个不同项目。') : '');
   byId('probe-controls').hidden = !enabled || paper;
   list.hidden = list.disabled = !enabled || paper || !custom;
   byId('pointCount').disabled = !enabled || paper || custom;
@@ -78,11 +98,13 @@ function previewPlan() {
   byId('pointCount').closest('.field-row').hidden = custom;
   const judge = byId('judgeModel');
   const code = enabled && type.value === 'scheduled';
-  judge.disabled = code;
+  byId('judge-fields').hidden = judge.disabled = code;
+  byId('grading-rule').textContent = code ? '只接受完整编号，忽略字母大小写，不调用裁判模型。'
+    : timed ? '负责人和城市都要答对，且不能混入其他项目。'
+    : '先按题目规则核对，需判断语义时再由模型对照参考答案判分。';
   const independent = !judge.disabled && judge.value.trim() !== '';
-  byId('judge-note').textContent = code ? '定距编号按唯一答案自动评分，无需调用裁判。'
-    : independent ? '一键启动已包含裁判支持。' + '选用不同的模型。调用失败将保留待复核，不回退到被测模型。'
-      : '仅评分时另开会话，不重置被测对话。留空沿用被测模型，也可指定其他模型。';
+  byId('judge-note').textContent = independent ? '请选择与被测模型不同的裁判。调用失败时标为待复核。'
+    : '留空时由被测模型另开会话判分，不重置测试对话。';
   const recorded = item?.exactReplay && (!item.switchReplay || byId('historyMode').value === 'recorded');
   byId('replay-command').hidden = !(recorded || independent || thresholds.includes(Number(compaction.value)));
   const controlled = ['builtin', 'lifecycle', 'long-replay'].includes(dataset.value) && !enabled;
@@ -93,14 +115,24 @@ function previewPlan() {
   list.setCustomValidity('');
   judge.setCustomValidity('');
   try { if (independent) judgeId(judge.value.trim()); } catch (error) { judge.setCustomValidity(error.message); }
+  preview.textContent = '';
   if (!enabled || paper) return;
   try {
     const count = Number(byId('pointCount').value);
-    if (full) automatic.value = fullHistoryDistances(lengths, count);
-    const plan = makePlan(type.value, count, Number(byId('pointInterval').value),
+    if (full) automatic.value = fullHistoryDistances(lengths, count, cross);
+    const plan = makePlan(selectedPlan(), count, Number(byId('pointInterval').value),
       custom ? list.value || ' ' : automatic.value || undefined);
     const ds = plan.distances;
     const n = Number(byId('limit').value) * Number(byId('repeat').value);
+    if (cross) {
+      const sessions = n * ds.length * crossItems;
+      const total = n * crossItems * ds.reduce((sum, d) => sum + d + 1, 0);
+      preview.classList.toggle('cost-warning', total > 1000 || (item?.switchReplay && !recorded));
+      preview.textContent = '距首轮 ' + ds.join('、') + ' 轮。每组 ' + sessions + ' 个独立会话，共 '
+        + sessions + ' 题，累计 ' + total.toLocaleString() + ' 轮。背景取原始历史前缀，不足时补无关备忘。'
+        + (item?.switchReplay && !recorded ? '实时回复会变化，每次回放均逐轮调用模型。' : '重复回放会增加用量。');
+      return;
+    }
     const rounds = ds.at(-1) + 1;
     const used = rounds - 1 - ds.length;
     const pad = lengths?.reduce((sum, len) => sum + Math.max(0, used - len), 0);
@@ -111,10 +143,10 @@ function previewPlan() {
     const maximum = !timed && !lengths;
     preview.textContent = (timed ? '距首轮 ' : '原题前追加 ') + ds.join('、') + ' 轮。每组' + (maximum ? '最多 ' : '共 ') + n * ds.length + ' 个评分点。'
       + (total && (!timed || n > 1) ? '每组累计 ' + total.toLocaleString() + ' 轮。' : '')
-      + (timed ? '每段共 ' + rounds + ' 轮，首轮写入' + (code ? '合成登记编号' : '合成交付安排') + '，每次考查不同项目。'
+      + (timed ? '每段共 ' + rounds + ' 轮。'
         + (full ? '覆盖全部历史，不考原题。' : '背景最多取原始历史前 ' + used + ' 轮，不考原题。')
         + (pad === undefined ? '不足时补充无关备忘。' : pad ? '每组补充 ' + pad * Number(byId('repeat').value) + ' 轮无关备忘。' : '')
-        : '每档独立回放到首道记忆题，重复历史会增加用量。' + (maximum ? '跳过没有记忆题的会话。' : ''))
+        : '重复回放会增加用量。' + (maximum ? '跳过没有记忆题的会话。' : ''))
       + (item?.switchReplay && !recorded ? '实时对话会逐轮调用模型，回复可能偏离原始历史。' : '');
   } catch (error) {
     (custom ? list : type).setCustomValidity(error.message);
@@ -189,21 +221,29 @@ function render(run) {
   service.update(running);
   window.chrome?.webview?.postMessage(running);
   status.className = 'status ' + run.status;
-  status.textContent = statusLabels[run.status];
+  const cancelled = run.status === 'cancelled';
+  const cancel = byId('cancel-run');
+  cancel.hidden = !running || Boolean(run.archiving);
+  cancel.disabled = Boolean(run.cancelling);
+  status.textContent = run.cancelling ? '终止中' : run.archiving ? '归档中' : statusLabels[run.status];
   start.disabled = running;
   history.disabled = running;
   byId('remove-run').disabled = running || !history.value;
-  byId('progress-block').hidden = !running && !run.total;
-  byId('run-detail').textContent = running ? (run.scoring ? '正在进行独立语义评判' : '正在回放会话')
-    : run.summary ? run.summary.groups.length + ' 组 · ' + (run.summary.mode === 'mock' ? '本地模拟' : '评测报告')
+  byId('progress-block').hidden = !running && !run.total && !(cancelled && (run.turn || run.scoring));
+  const archive = run.archive?.failed ? ' · 归档未完成，请在 Harness 查看' : run.archive ? ' · 已归档 ' + run.archive.archived + '/' + run.archive.total + ' 个会话'
+    + (run.archive.archived < run.archive.total ? '，未归档的会话请在 Harness 查看' : '') : '';
+  byId('run-detail').textContent = cancelled ? '已停止后续回放和评分，保留运行日志与 Harness 会话。'
+    : run.cancelling ? '正在停止当前评测，Harness 服务保持运行。'
+    : run.archiving ? '报告已保存，正在归档本次会话。' : running ? (run.scoring ? '正在进行独立语义评判' : '正在回放会话')
+    : run.summary ? run.summary.groups.length + ' 组 · ' + (run.summary.mode === 'mock' ? '本地模拟' : '评测报告') + archive
       : '本次运行未生成结果。';
   const log = byId('log');
   if (run.status === 'idle') byId('log-panel').open = false;
   log.textContent = run.log || (running ? '正在启动 Harness。' : '此记录没有实时日志。');
   if (run.status === 'failed') byId('log-panel').open = true;
-  const turn = running && !run.scoring && run.turn;
-  const [done, total] = running && run.scoring ? run.scoring : turn ? [turn.done, turn.total] : [run.done, run.total];
-  document.querySelector('label[for=progress]').textContent = running && run.scoring ? '语义评判'
+  const turn = (running || cancelled) && !run.scoring && run.turn;
+  const [done, total] = (running || cancelled) && run.scoring ? run.scoring : turn ? [turn.done, turn.total] : [run.done, run.total];
+  document.querySelector('label[for=progress]').textContent = (running || cancelled) && run.scoring ? '语义评判'
     : turn ? '当前会话 · ' + turn.variant : '会话进度';
   if (total > 0) {
     progress.max = total;
@@ -222,10 +262,25 @@ function render(run) {
   byId('checks').hidden = !idle;
   byId('trial').hidden = !idle;
   byId('run-notice').hidden = !idle;
-  byId('guide-title').textContent = idle ? '运行前检查' : running ? '已完成 ' + run.done + ' 段会话，运行日志会自动更新。' : '未生成报告，请查看运行日志。';
+  byId('guide-title').textContent = cancelled ? '测试已终止，未生成完整报告。' : idle ? '运行前检查' : running ? '已完成 ' + run.done + ' 段会话，运行日志会自动更新。' : '未生成报告，请查看运行日志。';
   if (idle) updateGuide();
-  else byId('run-title').textContent = run.summary ? datasetLabel(run.summary) : running ? '评测任务' : '评测中断';
+  else byId('run-title').textContent = run.summary ? datasetLabel(run.summary) : running ? '评测任务' : cancelled ? '测试已终止' : '评测中断';
 }
+
+byId('cancel-run').onclick = async () => {
+  const id = active;
+  if (!id || currentRun?.status !== 'running' || currentRun.cancelling) return;
+  if (!window.confirm('终止当前测试？将停止后续回放和评分，保留日志与会话。已经发出的请求可能产生用量。')) return;
+  byId('cancel-run').disabled = true;
+  try {
+    await request('/api/runs/' + id + '/cancel', { method: 'POST' });
+  } catch (error) {
+    if (active === id && currentRun?.status === 'running') {
+      showError(error.message);
+      byId('cancel-run').disabled = false;
+    }
+  }
+};
 
 async function follow(id) {
   if (active !== id) return;
@@ -254,6 +309,8 @@ form.addEventListener('submit', async event => {
   showError('');
   start.disabled = true;
   const params = Object.fromEntries(new FormData(form));
+  params.archiveSessions = byId('archive-sessions').checked;
+  params.probeMode = selectedPlan();
   if (thresholds.includes(Number(params.compaction))) {
     params.compactionThreshold = Number(params.compaction);
     params.compaction = 'natural';
@@ -263,7 +320,7 @@ form.addEventListener('submit', async event => {
   if (params.probeMode === 'paper') Object.assign(params, paperParams());
   else if (params.pointCount) {
     params.pointCount = Number(params.pointCount);
-    params.pointInterval = Number(params.pointInterval);
+    if (params.pointInterval) params.pointInterval = Number(params.pointInterval);
   }
   if (params.judgeModel) params.judgeModel = params.judgeModel.trim();
   try {
@@ -380,7 +437,7 @@ byId('rescore').addEventListener('click', async () => {
     }
     const { id } = await request('/api/rescore', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: active, webUrl, judgeModel: (!byId('judgeModel').disabled && byId('judgeModel').value.trim()) || currentRun.summary.judgeModel }),
+      body: JSON.stringify({ id: active, webUrl, archiveSessions: byId('archive-sessions').checked, judgeModel: (!byId('judgeModel').disabled && byId('judgeModel').value.trim()) || currentRun.summary.judgeModel }),
     });
     active = id;
     sessionStorage.setItem('dsh-evaluation-run', active);
@@ -414,13 +471,13 @@ function updateGuide() {
   byId('webUrl').setCustomValidity(byId('webUrl').value && !valid ? '请使用含 token 的本机 Harness 启动链接。' : '');
   const item = library?.item(dataset.value);
   const liveHistory = item?.switchReplay && byId('historyMode').value === 'live';
-  if (item?.lengths) {
+  if (item?.lengths && selectedPlan() === 'original') {
     const selectedLengths = item.lengths.slice(0, Number(byId('limit').value));
     const repeats = Number(byId('repeat').value);
     const rounds = selectedLengths.reduce((a, b) => a + b, 0) * repeats;
     const probes = selectedLengths.length * repeats;
     const estimate = byId('history-estimate');
-    estimate.textContent = '原题模式每段 1 题。本组共 ' + rounds.toLocaleString() + ' 轮历史、' + probes + ' 道原题。'
+    estimate.textContent = '每组共 ' + rounds.toLocaleString() + ' 轮历史、' + probes + ' 道原题。'
       + (liveHistory ? '逐轮生成会增加用量，回答可能偏离原始历史。' : '按原文回放历史，另计压缩和评分用量。');
     estimate.classList.toggle('cost-warning', liveHistory);
   }
@@ -428,7 +485,7 @@ function updateGuide() {
   const custom = !byId('dataset-file').hidden;
   const selected = input => input.selectedOptions[0]?.textContent ?? '';
   byId('run-title').textContent = item?.label ?? selected(dataset).split(' · ')[0];
-  byId('run-detail').textContent = ['本机 Harness', byId('limit').value + ' 段会话',
+  byId('run-detail').textContent = ['本机 Harness', byId('limit').value + ' 段源对话', selected(byId('probeMode')) + (selectedPlan().startsWith('cross-') ? ' · 同题对照' : ''),
     '重复 ' + byId('repeat').value + ' 次', selected(byId('webGroup')).slice(0, 1) + ' 组',
     controlled ? '额外压缩阈值 ' + limit / 1024 + 'K' : ''].filter(Boolean).join('   /   ');
   const checks = byId('checks');
@@ -473,7 +530,8 @@ function updateGuide() {
   const extra = byId('extraTurns');
   const levels = !extra.disabled && extra.value ? extra.value.split(',').length + 1 : 1;
   notice.hidden = !diagnostic && levels === 1 && !item?.switchReplay;
-  const sessionNote = byId('probeMode').value === 'delayed' ? '各等待档位单独回放，'
+  const sessionNote = selectedPlan().startsWith('cross-') ? '每道题在每个距离分别回放，'
+    : byId('probeMode').value === 'delayed' ? '各等待档位单独回放，'
     : '历史和考题在同一段会话中，';
   notice.textContent = [item?.switchReplay ? sessionNote + '压缩看当前上下文占用，累计用量包含重复读取的历史。' + (liveHistory
     ? '模型会回答每条历史消息，请先核对轮数和用量。' : '历史回复使用原文，模型只回答考题。') : '',
@@ -511,6 +569,7 @@ byId('full-history').onclick = () => {
   const count = byId('pointCount');
   if (!count.value || !Number.isInteger(Number(count.value)) || count.value < 1 || count.value > 50) count.value = '4';
   byId('probeMode').value = 'semantic';
+  byId('cross-distance').checked = false;
   byId('spacing').value = 'full';
   updateGuide();
   count.focus();

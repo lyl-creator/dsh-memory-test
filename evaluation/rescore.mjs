@@ -7,7 +7,7 @@ import { readLongMemEval } from './longmemeval.mjs';
 import { gradeRows, judgingModels, scoringVersion } from './scoring.mjs';
 import { summary } from './metrics.mjs';
 import { renderReport } from './report.mjs';
-import { connectWeb } from './web.mjs';
+import { connectWeb, archiveCompleted, checkCancellation } from './web.mjs';
 import { judgeId } from './plans.mjs';
 import { verifiedCopy } from './paper.mjs';
 import { independentJudge } from './judge.mjs';
@@ -62,9 +62,10 @@ async function main(source, output, requestedJudge) {
     const judge = host ? independentJudge(judgeModel, prior.models ?? [prior.provider + '/' + prior.model],
       selection => webJudge(host, output, 120000, selection)) : undefined;
     const graded = await gradeRows(prepared, judge, scoreProgress);
+    checkCancellation();
     const manifest = { ...prior, schemaVersion: 3, scoringVersion, judgeModel, judgeModels: judgingModels(graded),
       rescoredFrom: source, startedAt: new Date().toISOString() };
-    const values = summary(manifest.variants, graded, turns);
+    const values = summary(manifest.variants, graded, turns, manifest.probePlan);
     await Promise.all([
       writeFile(join(output, 'cases.jsonl'), graded.map(row => JSON.stringify(row)).join('\n') + '\n', { mode: 0o600 }),
       writeFile(join(output, 'summary.json'), JSON.stringify({ ...manifest, ...values }, null, 2) + '\n'),
@@ -77,6 +78,7 @@ async function main(source, output, requestedJudge) {
     ]);
     console.log('Report: ' + join(output, 'report.md'));
     if (values.groups.some(group => group.valid < group.runs)) process.exitCode = 1;
+    else await archiveCompleted(host, output);
   } finally {
     await host?.close();
   }

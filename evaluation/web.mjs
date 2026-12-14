@@ -1,12 +1,35 @@
 import { openQuestionEvents } from './question-events.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
+export function cancelled() {
+  return Boolean(process.env.DSH_EVAL_CANCEL_FILE && existsSync(process.env.DSH_EVAL_CANCEL_FILE));
+}
+
+export function checkCancellation() {
+  if (cancelled()) throw new Error('评测已终止');
+}
+
+export async function archiveCompleted(host, output) {
+  if (!host || process.env.DSH_EVAL_ARCHIVE !== '1' || cancelled()) return;
+  console.log('正在归档本次会话');
+  try {
+    const stats = await host.archive();
+    await writeFile(join(output, 'archive.json'), JSON.stringify(stats));
+    console.log('已归档 ' + stats.archived + '/' + stats.total + ' 个会话。');
+  } catch {
+    console.warn('报告已保存，归档未完成，请在 Harness 查看。');
+    await writeFile(join(output, 'archive.json'), JSON.stringify({ failed:true })).catch(() => {});
+  }
+}
+
 export async function connectWeb(url) {
+  checkCancellation();
   const script = fileURLToPath(new URL('./web_client.py', import.meta.url));
   const custom = process.env.DSH_EVAL_PYTHON;
   const windowsLauncher = !custom && process.platform === 'win32';
@@ -25,6 +48,7 @@ export async function connectWeb(url) {
     await exited;
   };
   async function call(kind, args) {
+    checkCancellation();
     const line = output.next();
     python.stdin.write(JSON.stringify({ kind, ...args }) + '\n');
     const received = await line;
@@ -43,6 +67,7 @@ export async function connectWeb(url) {
 
   return {
     close,
+    archive: () => call('archive', {}),
     checkReplay: () => call('replay', {}),
     async create(workspace, variant, test, selection) {
       await mkdir(workspace, { recursive: true });

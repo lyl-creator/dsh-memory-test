@@ -55,6 +55,11 @@ function checkSection(section, test) {
     assert.equal(grade('未提供').correct, Boolean(q.abstention), q.id);
     if (q.stale?.length) assert.ok(grade(q.stale[0]).stale, q.id);
   }
+  if (section.id.startsWith('chat-m01-m01-') && [6945,6930,6846].includes(section.history)) {
+    assert.equal(questions.length,140);
+    assert.ok(questions.every(q => q.reviewed));
+    assert.equal(questions.filter(q => q.evidence.some(e => e.historyTurn > 1849)).length,90);
+  }
   if (section.id === 'chat-2000-m01-1' && section.history === 1849) {
     assert.equal(questions.length, 50);
     assert.ok(questions.every(q => q.reviewed && !q.scoring && !q.text.includes('___')));

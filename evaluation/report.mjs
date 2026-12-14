@@ -69,8 +69,9 @@ export function renderReport(manifest, result, rows) {
   if (manifest.paper) lines.splice(4, 0, '- 原文试卷 SHA-256 `' + manifest.paper.id + '`',
     '- 每次 ' + manifest.paper.total + ' 题，目标 ' + manifest.paper.requested + ' 题。' +
     Object.entries(manifest.paper.counts).map(([type,n]) => type + ' ' + n).join('、') + '。题目、答案与原文位置见 paper.json。');
-  else if (manifest.probePlan) lines.splice(4, 0, '- ' + (manifest.probePlan.mode === 'scheduled'
-    ? '定距编号召回，合成事实，距离（轮）' : manifest.probePlan.mode === 'semantic'
+  else if (manifest.probePlan) lines.splice(4, 0, '- ' + (manifest.probePlan.mode.startsWith('cross-') ? '同题跨距离，每题每档独立会话，' : '')
+    + (manifest.probePlan.mode.endsWith('scheduled')
+    ? '定距编号召回，合成事实，距离（轮）' : manifest.probePlan.mode.endsWith('semantic')
       ? '定距实体与槽位，合成交付安排，距离（轮）' : '首道记忆原题独立复测，追加轮数 ') + manifest.probePlan.distances.join('、'));
   if (manifest.experiment) lines.splice(4, 0, '- 实验批次 ' + cell(manifest.experiment));
   if (manifest.plugin) lines.splice(4, 0, '- 插件 ' + cell(manifest.plugin.name) + ' ' + cell(manifest.plugin.version)

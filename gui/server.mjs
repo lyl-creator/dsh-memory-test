@@ -1,6 +1,6 @@
 import { exportPdf } from './pdf.mjs';
 import { environment, managedHarness } from './harness.mjs';
-import { createReadStream } from 'node:fs';
+import { createReadStream, writeFileSync, mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -26,6 +26,7 @@ const assets = new Map([
   ['/', [asset('index.html'), 'text/html; charset=utf-8']],
   ['/library.js', [asset('library.js'), 'text/javascript; charset=utf-8']],
   ['/plans.mjs', [asset('../evaluation/plans.mjs'), 'text/javascript; charset=utf-8']],
+  ['/theme.js', [asset('theme.js'), 'text/javascript; charset=utf-8']],
   ['/app.js', [asset('app.js'), 'text/javascript; charset=utf-8']],
   ['/paper.js', [asset('paper.js'), 'text/javascript; charset=utf-8']],
   ['/results.js', [asset('results.js'), 'text/javascript; charset=utf-8']],
@@ -169,14 +170,30 @@ async function readParameters(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-function startRun(runs, id, output, args, webUrl) {
+function startRun(runs, id, output, args, webUrl, archive) {
   const run = { id, output, status: 'running', log: '', done: 0, total: 0 };
-  runs.set(id, run);
-  const env = webUrl ? { ...process.env, DSH_WEB_START_URL: webUrl } : process.env;
+  const marker = output + '.cancel';
+  const env = { ...process.env, DSH_EVAL_CANCEL_FILE: marker, DSH_EVAL_ARCHIVE: archive === true ? '1' : '0' };
+  if (webUrl) env.DSH_WEB_START_URL = webUrl;
   const child = spawn(process.execPath, process.versions.bun ? ['--no-env-file', '--no-install', ...args] : args, { cwd: repository, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env });
+  runs.set(id, run);
+  let fallback;
+  // Keep the process handle and credentials private. The runner and Python bridge
+  // share a one-shot marker outside the report directory (created by the runner).
+  Object.defineProperty(run, 'cancel', { configurable: true, value() {
+    if (run.archiving || child.exitCode != null || child.signalCode != null) return false;
+    mkdirSync(join(output, '..'), { recursive: true });
+    writeFileSync(marker, '', { flag: 'wx', mode: 0o600 });
+    run.cancelling = true;
+    fallback = setTimeout(() => {
+      if (child.exitCode == null && child.signalCode == null) child.kill();
+    }, 15000);
+    return true;
+  } });
   const receive = chunk => {
     const key = process.env.DEEPSEEK_API_KEY;
     run.log = (run.log + (key ? chunk.replaceAll(key, '[redacted]') : chunk)).slice(-12000);
+    if (run.log.includes('正在归档本次会话')) run.archiving = true;
     const scoring = [...run.log.matchAll(/^语义评判 (\d+) \/ (\d+)/gmu)].at(-1);
     if (scoring) run.scoring = scoring.slice(1).map(Number);
     const progress = [...run.log.matchAll(/^(\d+)\/(\d+)\s.+$/gmu)].at(-1);
@@ -189,16 +206,22 @@ function startRun(runs, id, output, args, webUrl) {
   child.stderr.setEncoding('utf8').on('data', receive);
   child.once('error', error => { receive(error.message); });
   child.once('close', async code => {
-    const status = code === 0 ? 'completed' : 'failed';
-    if (status === 'failed' && !await readSummary(output)) {
+    clearTimeout(fallback);
+    delete run.cancel;
+    const report = await readSummary(output);
+    const status = run.cancelling && !report ? 'cancelled' : code === 0 ? 'completed' : 'failed';
+    if (run.cancelling) await rm(marker, { force:true }).catch(() => {});
+    if (status === 'cancelled') receive('\n已终止评测，未生成完整报告。\n');
+    if (status !== 'completed' && !report) {
       try {
         await mkdir(output, { recursive: true, mode: 0o700 });
-        const saved = { status, log: run.log, done: run.done, total: run.total, startedAt: new Date().toISOString() };
+        const saved = { status, log: run.log, done: run.done, total: run.total, turn: run.turn, scoring: run.scoring, startedAt: new Date().toISOString() };
         await writeFile(join(output, 'run-state.json'), JSON.stringify(saved), { mode: 0o600 });
       } catch (error) {
         receive(error.message);
       }
     }
+    run.cancelling = run.archiving = false;
     run.status = status;
   });
   return run;
@@ -327,7 +350,7 @@ export function createEvaluationServer({ allowFixtureRuns = false, outputRoot = 
         const [file, contentType] = assets.get(url.pathname);
         let content = await readFile(file);
         if (url.pathname === '/') {
-          const value = await readFile(preferences, 'utf8').catch(() => 'system');
+          const value = await readFile(preferences, 'utf8').then(text => text.trim()).catch(() => 'system');
           if (themes.has(value)) content = content.toString().replace('data-theme="system"', 'data-theme="' + value + '"');
         }
         response.writeHead(200, { 'Content-Type': contentType });
@@ -395,6 +418,16 @@ export function createEvaluationServer({ allowFixtureRuns = false, outputRoot = 
           exporting = false;
         }
       }
+      const stop = /^\/api\/runs\/([^/]+)\/cancel$/u.exec(url.pathname);
+      if (request.method === 'POST' && stop && uuid.test(stop[1])) {
+        if (request.headers.origin !== origin) return json(response, 403, { error: '请从本机评测页面终止任务' });
+        const run = runs.get(stop[1]);
+        if (!run) return json(response, 404, { error: '未找到运行中的任务' });
+        if (run.status === 'cancelled') return json(response, 200, { status: 'cancelled' });
+        if (run.cancelling) return json(response, 202, { status: 'cancelling' });
+        if (run.status !== 'running' || !run.cancel?.()) return json(response, 409, { error: '评测已结束' });
+        return json(response, 202, { status: 'cancelling' });
+      }
       const recordMatch = /^\/api\/runs\/([^/]+)$/u.exec(url.pathname);
       if (request.method === 'DELETE' && recordMatch && uuid.test(recordMatch[1])) {
         if (request.headers.origin !== origin) return json(response, 403, { error: '请从本机评测页面删除记录' });
@@ -408,7 +441,7 @@ export function createEvaluationServer({ allowFixtureRuns = false, outputRoot = 
           if (!owned || (!runs.has(id) && !await readSummary(output) && !await readRunState(output))) {
             return json(response, 404, { error: '未找到评测记录' });
           }
-          await Promise.all([...reports, 'manifest.json', 'run-state.json', 'hypotheses']
+          await Promise.all([...reports, 'archive.json', 'manifest.json', 'run-state.json', 'hypotheses']
             .map(name => rm(join(output, name), { force: true, recursive: name === 'hypotheses' })));
           runs.delete(id);
           return json(response, 200, { deleted: true });
@@ -457,7 +490,7 @@ export function createEvaluationServer({ allowFixtureRuns = false, outputRoot = 
           try { return json(response, 200, await previewPaper(args.slice(1))); }
           finally { maintenanceBusy = false; }
         }
-        startRun(runs, id, output, args, config.mode === 'web' ? config.webUrl.trim() : undefined);
+        startRun(runs, id, output, args, config.mode === 'web' ? config.webUrl.trim() : undefined, config.archiveSessions);
         return json(response, 202, { id });
       }
       if (request.method === 'POST' && url.pathname === '/api/rescore') {
@@ -473,7 +506,7 @@ export function createEvaluationServer({ allowFixtureRuns = false, outputRoot = 
         const id = randomUUID();
         const output = join(outputRoot, id);
         const judge = saved.mode === 'mock' ? '' : judgeId(config.judgeModel ?? saved.judgeModel);
-        startRun(runs, id, output, [rescore, source, output, judge ?? ''], webUrl);
+        startRun(runs, id, output, [rescore, source, output, judge ?? ''], webUrl, config.archiveSessions);
         return json(response, 202, { id });
       }
       if (request.method === 'POST' && url.pathname === '/api/compare-web') {
@@ -508,7 +541,8 @@ export function createEvaluationServer({ allowFixtureRuns = false, outputRoot = 
           const hypotheses = summary?.protocol === 'longmemeval-single-turn'
             ? (await readdir(join(run.output, 'hypotheses')).catch(() => [])).filter(name => filenames.test(name))
             : [];
-          return json(response, 200, { ...run, summary: await restoreCacheMetrics(outputRoot, output, summary), hypotheses });
+          const archive = summary && await readFile(join(output, 'archive.json'), 'utf8').then(JSON.parse).catch(() => null);
+          return json(response, 200, { ...run, archive, summary: await restoreCacheMetrics(outputRoot, output, summary), hypotheses });
         }
         if (file === 'judgements' && !hypothesis && summary) {
           return json(response, 200, await judgementPage(outputRoot, output, summary, url));

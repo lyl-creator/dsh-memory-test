@@ -17,6 +17,8 @@ test('Web bridge preserves UTF-8 workspaces and TimlMemBench turns under GBK', {
   }
   let workspace, name, prompt;
   const received = [];
+  const archived = [];
+  let state = { running: false, cursor: 0 };
   const server = createServer(async (req, res) => {
     if (req.method === 'GET') {
       res.setHeader('Set-Cookie', 'session=test; Path=/');
@@ -31,7 +33,11 @@ test('Web bridge preserves UTF-8 workspaces and TimlMemBench turns under GBK', {
     switch (method) {
       case 'session/create': workspace = request.cwd; value.sessionId = 'test'; break;
       case 'session/rename': name = request.title; break;
-      case 'session/state': value = { running: false, cursor: 0 }; break;
+      case 'session/state': value = state; break;
+      case 'workspace/archiveSession':
+        archived.push(request.sessionId);
+        value = { archivedSessionIds: [...archived] };
+        break;
       case 'session/prompt': prompt = request; received.push(prompt.content[0].text); break;
       case 'session/wait': value = { reason: 'idle', state: { cursor: 4 } }; break;
       case 'session/events':
@@ -72,6 +78,14 @@ test('Web bridge preserves UTF-8 workspaces and TimlMemBench turns under GBK', {
     assert.equal(result.records.find(r => r.type === 'request/context')?.contextWindow, 1048576);
   }
   assert.deepEqual(received, messages);
+  // The bridge never accepts an archive target from its caller.
+  for (state of [{ running:true, cursor:4 }, { running:false, cursor:5 }, { running:false, cursor:4, queue:['input'] }]) {
+    assert.deepEqual(await send({kind:'archive', session:'unrelated'}), { archived:0,total:1 });
+  }
+  assert.deepEqual(archived,[]);
+  state = { running:false, cursor:4 };
+  assert.deepEqual(await send({kind:'archive', session:'unrelated'}), { archived:1,total:1 });
+  assert.deepEqual(archived,['test']);
   t.diagnostic(messages.length + ' messages verified');
   child.stdin.end();
   assert.equal((await exit)[0], 0);

@@ -66,9 +66,9 @@
   "741dc916ecb10178209e715a96f4a3a3ab97ba52328c843d4173006008e01d47": {"bank":"chat-m02-m02-1","take":22},
   "3a64bfd6a37a7327a35c3e49708ea1bef98d539f5caaf29c2c18e8edecdcd278": {"bank":"chat-m02-m02-1","take":21},
   "db96a3d562a97614377d86ede2b4f19a2a14bd8e14c7a9bafe4e504856ef7764": {"bank":"chat-m02-m02-1","take":21},
-  "67d39af32589579f1ddb75d72f27e9c15d75239a0d9c253cd39d481ecd15bed8": {"bank":"chat-m01-m01-1","take":18,"prefix":1849},
-  "f7a2ab3a87b1de8da4ccbb08b2f71da862ee6a86d9e2bcbed0e43ec0f085f4fc": {"bank":"chat-m01-m01-1","take":18,"prefix":1849},
-  "5ed64fb546916ee0f70cb15dcc1216ffca4b83b2ec8db5dde4d114a278311706": {"bank":"chat-m01-m01-1","take":18,"prefix":1849},
+  "67d39af32589579f1ddb75d72f27e9c15d75239a0d9c253cd39d481ecd15bed8": {"bank":"chat-m01-m01-1","take":90,"prefix":1849},
+  "f7a2ab3a87b1de8da4ccbb08b2f71da862ee6a86d9e2bcbed0e43ec0f085f4fc": {"bank":"chat-m01-m01-1","take":90,"prefix":1849},
+  "5ed64fb546916ee0f70cb15dcc1216ffca4b83b2ec8db5dde4d114a278311706": {"bank":"chat-m01-m01-1","take":90,"prefix":1849},
   "47a2686af193eead23ce32f3838c33a73eb89b675bacaebbe57230e46d6498be": {"bank":"chat-m02-m02-1","take":69},
   "c8cda638c2d71bec727d4be7191422637245cc3d11523dec33e638bf373886f7": {"bank":"longds-netflix-task2","take":6}
 }

@@ -1,3 +1,4 @@
+import { crossItems, isCrossMode } from './plans.mjs';
 import { createHash } from 'node:crypto';
 
 const hash = id => createHash('sha256').update(id).digest('hex');
@@ -17,14 +18,14 @@ const cities = ['青岛', '济南', '厦门', '泉州', '苏州', '无锡', '贵
 const names = ['Alex', 'Jo', 'Sam', 'Ada', 'Robin', 'Leah', 'Casey', 'Ari', 'Kai', 'Zoe', 'Mina', 'Max'];
 const sites = ['York', 'Leeds', 'Bath', 'Glasgow', 'Cardiff', 'London', 'Dover', 'Bristol', 'Oxford', 'Sheffield', 'Exeter', 'Derby'];
 
-function scheduled(test, distances, repetition, recorded, english, semantic) {
+function scheduled(test, distances, repetition, recorded, english, semantic, cross) {
   // LongDS has a labelled task at every turn. Keep the prompts, never their answer keys.
   const background = test.id.startsWith('longds-') ? test.turns.map(t => ({ text: t.text }))
     : test.turns.filter(t => !t.check);
   const key = test.id + '/' + repetition;
   const pairs = Array.from({ length: 144 }, (_, i) => ({ i, rank: hash(key + '/pair/' + i) }))
     .sort((a, b) => a.rank.localeCompare(b.rank, 'en'));
-  const facts = distances.map((_, i) => {
+  const facts = Array.from({ length: cross ? crossItems : distances.length }, (_, i) => {
     const digest = hash(key + '/' + i);
     const pair = pairs[i].i;
     const owner = (english ? names : owners)[pair % 12];
@@ -43,24 +44,35 @@ function scheduled(test, distances, repetition, recorded, english, semantic) {
         : '请记住以下项目的登记编号，只回复已收到，不要复述编号。\n') + list,
     ...(recorded ? { assistant: english ? 'Noted.' : '已收到。' } : {}),
   }];
-  let used = 0;
-  let added = 0;
-  for (const [i, d] of distances.entries()) {
-    while (turns.length < d) turns.push(background[used++] ?? filler(++added, recorded, english));
-    const { name, code, value } = facts[i];
-    turns.push(semantic ? {
+  function question({ name, code, value }, index, distance) {
+    const compact = cross || index === 0;
+    const source = cross ? 'cross/' + name : distance;
+    return semantic ? {
       text: english ? 'Who is responsible for delivering project ' + name + ' and in which city?'
         : '项目 ' + name + ' 由谁负责交付？交付地点是哪个城市？',
-      check: { sourceId: test.id + '/semantic/' + d, category: '定距实体与槽位', expected: [value],
-        criteria: '负责人及交付城市必须都正确，不能混入其他项目。', needsMemory: true, evidenceTurns: [1], compact: i === 0 },
+      check: { sourceId: test.id + '/semantic/' + source, category: '定距实体与槽位', expected: [value],
+        criteria: '负责人及交付城市必须都正确，不能混入其他项目。', needsMemory: true, evidenceTurns: [1], compact },
     } : {
       text: english ? 'What is the reference code of project ' + name + '? Reply with the code only.'
         : '项目 ' + name + ' 的登记编号是什么？只回答编号。',
-      check: { sourceId: test.id + '/controlled/' + d, category: '定距编号召回', scoring: 'code',
-        expected: [code], needsMemory: true, evidenceTurns: [1], compact: i === 0 },
-    });
+      check: { sourceId: test.id + '/controlled/' + source, category: '定距编号召回', scoring: 'code',
+        expected: [code], needsMemory: true, evidenceTurns: [1], compact },
+    };
   }
-  return { ...test, legacy: false, turns, padding: added, background: Math.min(used, background.length) };
+  let used = 0;
+  let added = 0;
+  const sessions = [];
+  for (const [i, d] of distances.entries()) {
+    while (turns.length < d) turns.push(background[used++] ?? filler(++added, recorded, english));
+    if (cross) {
+      // Extend only the shared history. A probe or answer must never enter any later prefix.
+      for (const [j, fact] of facts.entries()) {
+        sessions.push({ ...test, id: test.id + '-cross-' + (j + 1) + '-d' + d, legacy: false,
+          turns: [...turns, question(fact, j, d)], padding: added, background: d - 1 - added });
+      }
+    } else turns.push(question(facts[i], i, d));
+  }
+  return cross ? sessions : [{ ...test, legacy: false, turns, padding: added, background: Math.min(used, background.length) }];
 }
 
 export function planCases(cases, plan, repetition = 1) {
@@ -68,7 +80,8 @@ export function planCases(cases, plan, repetition = 1) {
   const planned = cases.flatMap(test => {
     const recorded = test.turns.some(t => t.assistant);
     const english = /^(?:beam|halu|persona|mrcr|longds)-/u.test(test.id);
-    if (plan.mode !== 'delayed') return [scheduled(test, plan.distances, repetition, recorded, english, plan.mode === 'semantic')];
+    if (plan.mode !== 'delayed') return scheduled(test, plan.distances, repetition, recorded, english,
+      plan.mode.endsWith('semantic'), isCrossMode(plan.mode));
     // A fresh session per delay keeps the answer at d=0 out of every longer condition.
     const stop = test.turns.findIndex(t => t.check?.needsMemory);
     if (stop < 0) return [];

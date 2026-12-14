@@ -1,3 +1,5 @@
+import { isCrossMode } from './plans.mjs';
+
 const tokenFields = ['input', 'cacheRead', 'cacheWrite', 'output', 'total'];
 const emptyTokens = () => Object.fromEntries(tokenFields.map(field => [field, 0]));
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -369,22 +371,27 @@ function distanceOf(row) {
 }
 
 // Use the same judged questions for all displayed lines. Missing verdicts are not failures.
-export function decaySeries(variants, rows, axis = 'distance') {
+export function decaySeries(variants, rows, axis = 'distance', matchedDistances) {
   const primary = ['native', 'float', 'full'].filter(id => variants.some(v => v.id === id));
   const ids = primary.length ? primary : variants.map(v => v.id);
-  const buckets = new Map();
+  const buckets = new Map((matchedDistances ?? []).map(d => [d, new Map()]));
   for (const row of rows) {
     if (!ids.includes(row.variant) || !row.needsMemory) continue;
     const distance = axis === 'delay' ? row.delay : distanceOf(row);
     if (!Number.isInteger(distance) || distance < (axis === 'delay' ? 0 : 1)) continue;
     if (!buckets.has(distance)) buckets.set(distance, new Map());
     const bucket = buckets.get(distance);
-    const key = JSON.stringify([row.conversationId, row.caseId, row.repetition, row.sourceId]);
+    const key = matchedDistances ? JSON.stringify([row.repetition, row.sourceId])
+      : JSON.stringify([row.conversationId, row.caseId, row.repetition, row.sourceId]);
     if (!bucket.has(key)) bucket.set(key, { source: row.conversationId ?? row.caseId, scores: new Map() });
     if (judged(row)) bucket.get(key).scores.set(row.variant, row.correct);
   }
+  const complete = entry => entry && ids.every(id => entry.scores.has(id));
+  // In matched runs, a missing verdict removes that project from the whole curve.
+  const matched = matchedDistances && [...buckets.get(matchedDistances[0]).keys()]
+    .filter(key => matchedDistances.every(d => complete(buckets.get(d).get(key))));
   return [...buckets].sort(([a], [b]) => a - b).map(([distance, bucket]) => {
-    const common = [...bucket.values()].filter(entry => ids.every(id => entry.scores.has(id)));
+    const common = matched ? matched.map(key => bucket.get(key)) : [...bucket.values()].filter(complete);
     const sources = new Set(common.map(entry => entry.source)).size;
     return { distance, n: common.length, sources, planned: bucket.size, scores: ids.map(id => {
       const correct = common.filter(entry => entry.scores.get(id)).length;
@@ -393,7 +400,7 @@ export function decaySeries(variants, rows, axis = 'distance') {
   });
 }
 
-export function summary(variants, rows, turns = []) {
+export function summary(variants, rows, turns = [], plan) {
   const groups = variants.map(variant => reportGroup(variant, rows.filter(row => row.variant === variant.id),
     turns.filter(row => row.variant === variant.id)));
   const ids = new Set(variants.map(variant => variant.id));
@@ -406,7 +413,7 @@ export function summary(variants, rows, turns = []) {
     }
   }
   const matchedIndex = ids.has('float') && ids.has('full') ? compareIndex(turns) : null;
-  const decay = decaySeries(variants, rows);
+  const decay = decaySeries(variants, rows, 'distance', isCrossMode(plan?.mode) ? plan.distances : undefined);
   const delayed = decaySeries(variants, rows, 'delay');
   return { groups, pairs, decay, delayed, ...(matchedIndex?.sizes.length || matchedIndex?.searches.length ? { matchedIndex } : {}) };
 }

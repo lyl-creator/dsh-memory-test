@@ -2,7 +2,9 @@
 
 import http.cookiejar
 import json
+import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -28,6 +30,9 @@ class Harness:
                 or url.username or url.password or url.path not in ("", "/")
                 or not urllib.parse.parse_qs(url.query).get("token")):
             raise HarnessError("请填写 dsh web 终端打印的本机启动链接，链接中带有 token")
+        self.created = {}
+        self.inflight = None
+        self.cancelled = threading.Event()
         self.origin = url.scheme + "://" + url.netloc
         cookies = http.cookiejar.CookieJar()
         self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}),
@@ -43,6 +48,42 @@ class Harness:
         self.cookie = socket_request.get_header("Cookie")
         if not self.cookie:
             raise HarnessError("Harness Web 未接受该启动链接")
+
+    def monitor(self, marker):
+        # Runs in a daemon thread so a long session/wait cannot block cancellation.
+        while not os.path.isfile(marker):
+            time.sleep(0.1)
+        self.cancelled.set()
+        session = self.inflight
+        if session in self.created:
+            try:
+                self.session("cancel", {"sessionId": session}, timeout=3)
+            except HarnessError:
+                pass
+        # Some providers do not release the outstanding wait on cancel.
+        # Only this run's private Python worker exits, never the shared Harness.
+        time.sleep(4)
+        if self.inflight:
+            os._exit(130)
+
+    def archive_created(self):
+        archived = 0
+        for session, cursor in self.created.items():
+            if self.cancelled.is_set():
+                break
+            if cursor is None:
+                continue
+            try:
+                state = self.session("state", {"sessionId": session})
+                if (state["running"] or state.get("queue") or state.get("pendingInput")
+                        or state["cursor"] != cursor):
+                    continue
+                value = self.call("workspace/archiveSession", {"request": {"sessionId": session}})
+                if session in value["archivedSessionIds"]:
+                    archived += 1
+            except (HarnessError, KeyError, TypeError):
+                continue
+        return {"archived": archived, "total": len(self.created)}
 
     def call(self, endpoint, arguments, timeout=10):
         rpc_id = str(uuid.uuid4())
@@ -85,6 +126,7 @@ class Harness:
 
     def create(self, cwd, title, selection=None):
         session = self.session("create", {"cwd": cwd})["sessionId"]
+        self.created[session] = None
         if selection:
             selected = self.replay({"sessionId": session, "selection": selection})["selected"]
             if any(selected.get(key) != selection[key] for key in ("provider", "model")):
@@ -110,6 +152,8 @@ class Harness:
             raise HarnessError("Harness 未接受本轮原始回复，请检查回放桥和评测工作区") from error
 
     def turn(self, session, prompt, compact, timeout_ms, assistant=None, threshold=None):
+        if session not in self.created:
+            raise HarnessError("只能操作本次评测创建的会话")
         request_id = str(uuid.uuid4())
         if assistant is None:
             return self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold)
@@ -143,11 +187,16 @@ class Harness:
                                timeout=timeout_ms / 1000 + 5)
             if check and isinstance(result, dict) and result.get("kind") == "error":
                 raise HarnessError("达到阈值后 Harness 压缩失败，请查看会话记录。")
+        if self.cancelled.is_set():
+            raise HarnessError("评测已终止")
         submitted = time.time_ns() / 1_000_000
         self.session("prompt", {"sessionId": session, "requestId": request_id, "mode": "queue",
                                 "content": [{"type": "text", "text": prompt}]})
         stop = time.monotonic() + timeout_ms / 1000
         while True:
+            if self.cancelled.is_set():
+                self.session("cancel", {"sessionId": session}, timeout=3)
+                raise HarnessError("评测已终止")
             remaining = int((stop - time.monotonic()) * 1000)
             if remaining <= 0:
                 raise HarnessError("等待 Harness 回答超时")
@@ -168,6 +217,7 @@ class Harness:
         if not any(event["type"] == "user/message" and event["data"].get("source", {}).get("rpcId") == request_id
                    for event in events):
             raise HarnessError("会话日志缺少本次输入，无法核对轮次")
+        self.created[session] = waited["state"]["cursor"]
         result = project_turn(events, session, submitted)
         if check:
             result["records"].insert(0, check)
@@ -245,13 +295,24 @@ def main():
             kind = command.pop("kind")
             if kind == "connect":
                 host = Harness(command["url"])
+                marker = os.environ.get("DSH_EVAL_CANCEL_FILE")
+                if marker:
+                    threading.Thread(target=host.monitor, args=(marker,), daemon=True).start()
                 result = {"origin": host.origin, "cookie": host.cookie}
+            elif host.cancelled.is_set():
+                raise HarnessError("评测已终止")
+            elif kind == "archive":
+                result = host.archive_created()
             elif kind == "replay":
                 result = host.replay()
             elif kind == "create":
                 result = host.create(**command)
             elif kind == "turn":
-                result = host.turn(**command)
+                host.inflight = command["session"]
+                try:
+                    result = host.turn(**command)
+                finally:
+                    host.inflight = None
             else:
                 raise HarnessError("未知的评测操作")
             response = {"ok": True, "value": result}

@@ -53,7 +53,7 @@ export async function compareWebRuns(outputRoot, currentDirectory, output) {
     webSessions: chosen.flatMap(run => run.manifest.webSessions ?? []), webSources: chosen.map(run => ({
     variant: run.manifest.variants[0].id, output: run.directory, startedAt: run.manifest.startedAt,
   })) };
-  const result = summary(variants, cases, turns);
+  const result = summary(variants, cases, turns, manifest.probePlan);
   if (!result.pairs.some(pair => pair.pairs)) throw new Error('没有可比较的有效题对，请检查逐题判定和待复核题。');
   delete manifest.rescoredFrom;
   delete manifest.matchedIndex;

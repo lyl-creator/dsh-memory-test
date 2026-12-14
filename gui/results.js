@@ -20,11 +20,12 @@ export function historyLabel(run) {
   const date = Number.isNaN(time.getTime()) ? '' : new Intl.DateTimeFormat('zh-CN', {
     month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
   }).format(time);
+  if (run.status === 'cancelled') return date + ' · 已终止 · 已完成 ' + (run.done ?? 0) + ' 段会话';
   const groups = run.variants?.map(item => label(run, item.id).split(' · ')[0]).join(' / ');
   const history = { recorded: '原角色回放', live: '实时对话' }[run.historicalAssistant];
   const plan = run.probePlan;
   const test = run.paper ? '原文 ' + run.paper.total + ' 题 · ' + run.paper.id.slice(0, 8)
-    : plan && ({ semantic: '交付安排', scheduled: '编号召回', delayed: '原题延时' }[plan.mode]
+    : plan && ({ semantic: '交付安排', scheduled: '编号召回', 'cross-semantic': '同题对照 · 交付安排', 'cross-scheduled': '同题对照 · 编号', delayed: '原题延时' }[plan.mode]
     + ' ' + plan.distances.length + ' 点 / ' + plan.distances.at(-1) + ' 轮');
   return [date, run.status === 'failed' ? '运行失败' : datasetLabel(run), groups, modeLabel(run), history, compactionLabel(run), test,
     run.judgeModel, run.experiment].filter(Boolean).join(' · ');
@@ -311,7 +312,9 @@ function renderDecay(summary) {
         data.map(p => [numeric(p.distance), p.n + ' / ' + p.planned, numeric(p.sources),
           ...p.scores.map(s => !p.n ? '—' : percent(s.accuracy) + ' (' + s.correct + '/' + p.n + ')')])));
     const note = [axis.value === 'delay' ? '横轴仅为追加轮数，不代表原证据的位置。' : '横轴为提问轮减最近标注证据轮。',
-      '只比较各组共同完成判定的记忆题。无样本处断开，点击图例可隐藏重合线。',
+      summary.probePlan?.mode.startsWith('cross-') ? '曲线只统计各组、各距离都已判分的同一批项目。'
+        : '只比较各组共同完成判定的记忆题。',
+      '无样本处断开，点击图例可隐藏重合线。',
       data.filter(p => p.n).length <= 1 ? '至少两个有判定的距离才能观察趋势。'
         : data.some(p => p.n === 1) ? '部分距离仅有一道有效题，单题对错就会使准确率从 0% 变成 100%。' : '',
       data.some(p => p.sources < p.n) ? '同一会话的多道题或多次运行会分别计分，不能当作独立会话。' : '',
@@ -510,7 +513,7 @@ export function showDashboard(run) {
   if (summary.paper) description.push('原文试卷 ' + summary.paper.id.slice(0,12) + ' · 每次 ' + summary.paper.total
     + ' 题（目标 ' + summary.paper.requested + '）', Object.entries(summary.paper.counts).map(([k,v]) => k + ' ' + v).join('、'));
   else if (summary.probePlan) description.push({ scheduled: '定距多点 · 合成编号', semantic: '定距多点 · 合成交付安排',
-    delayed: '原题延时复测' }[summary.probePlan.mode]);
+    'cross-semantic': '同题跨距离 · 交付安排', 'cross-scheduled': '同题跨距离 · 编号', delayed: '原题延时复测' }[summary.probePlan.mode]);
   if (summary.judgeModels?.length) description.push('实际裁判 ' + summary.judgeModels.join('、'));
   else if (summary.judgeModel) description.push('指定裁判 ' + summary.judgeModel + '（无有效语义判定）');
   const notice = byId('scope-notice');

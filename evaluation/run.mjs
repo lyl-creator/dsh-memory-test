@@ -13,7 +13,7 @@ import { preparePaper } from './paper.mjs';
 import { independentJudge } from './judge.mjs';
 import { renderReport } from './report.mjs';
 import { loadTimlReplay, TIML_REVISION } from './timlmembench.mjs';
-import { connectWeb } from './web.mjs';
+import { connectWeb, archiveCompleted, checkCancellation, cancelled } from './web.mjs';
 import { prepareLongMemEval, readLongMemEval, searchLexical } from './longmemeval.mjs';
 
 const defaultCases = fileURLToPath(new URL('./cases.jsonl', import.meta.url));
@@ -128,7 +128,7 @@ function argumentsForRun(args, preview = false) {
   --limit N  --repeat N  --compaction fixed|natural  --extra-turns N,N
   --compaction-threshold 32768|65536|131072  (additional pre-turn trigger for natural replay)
   --history-mode recorded|live  (Harness Web with paired history)
-  --probe-mode semantic|scheduled|delayed --distances 10,50,100  --judge-model [provider/]model
+  --probe-mode semantic|scheduled|cross-semantic|cross-scheduled|delayed --distances 10,50,100  --judge-model [provider/]model
   --probe-mode paper [--paper-count N] [--paper-id SHA256] [--paper-root DIR]
   --harness-home PATH  (CodeBuddy existing login)
   --mode web --web-group native|float|full [--experiment NAME]  (read DSH_WEB_START_URL)
@@ -309,6 +309,10 @@ export async function runCase(harness, root, config, variant, test, repetition) 
       probe: check ? { expected: check.expected, standalone: !check.needsMemory } : undefined,
       timlReplay: config.timlmembench,
     });
+    if (config.web && cancelled()) {
+      await saveRun(config.output, questions, records, calls);
+      checkCancellation();
+    }
     const trace = turn?.records ?? [];
     const callRows = trace.filter(row => row.type === 'call' && (!assistant || row.purpose !== 'conversation')).map(row => ({ ...turnIdentity, ...row }));
     const tokens = summarizeCalls(callRows);
@@ -448,6 +452,7 @@ function cliJudge(harness, root, config) {
 }
 
 export function scoreProgress(done, total) {
+  checkCancellation();
   console.log('语义评判 ' + done + ' / ' + total);
 }
 
@@ -558,17 +563,20 @@ async function main() {
       manifest.models ?? [config.provider + '/' + config.model], selection => config.web
         ? webJudge(harness, config.output, config.timeout, selection)
         : cliJudge(harness, root, selection ? { ...config, ...selection, reasoningEffort: undefined } : config));
+    checkCancellation();
     rows = await gradeRows(rows, judge, scoreProgress);
+    checkCancellation();
     manifest.judgeModels = judgingModels(rows);
     await writeFile(join(config.output, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
     await writeFile(join(config.output, 'cases.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
-    const result = summary(config.variants, rows, replayTurns);
+    const result = summary(config.variants, rows, replayTurns, config.probePlan);
     await Promise.all([
       writeFile(join(config.output, 'summary.json'), JSON.stringify({ ...manifest, ...result }, null, 2) + '\n'),
       writeFile(join(config.output, 'report.md'), renderReport(manifest, result, rows)),
     ]);
     console.log(`Report: ${join(config.output, 'report.md')}`);
     if (result.groups.some(group => group.valid < group.runs)) process.exitCode = 1;
+    else await archiveCompleted(webHost, config.output);
   } finally {
     await webHost?.close();
     await rm(root, { recursive: true, force: true });

@@ -13,6 +13,32 @@ import { gradeLocally, scoringVersion } from './scoring.mjs';
 import { readCases, expandCases, readingForCheck } from './run.mjs';
 import { compareWebRuns } from './web-compare.mjs';
 
+test('matched projects at independent distances share the registry and never leak earlier probes', () => {
+  const sample = [{ id:'chat-test', turns:[{text:'背景',assistant:'收到'}, {text:'原题',check:{needsMemory:true}}] }];
+  for (const mode of ['cross-semantic','cross-scheduled']) {
+    assert.throws(() => makePlan(mode,1,10), /至少/);
+    const plan = makePlan(mode,null,null,'1,2,5');
+    const runs = planCases(sample,plan);
+    assert.equal(new Set(runs.map(r=>r.id)).size,9);
+    assert.deepEqual(runs,planCases(sample,plan));
+    assert.notEqual(runs[0].turns[0].text,planCases(sample,plan,2)[0].turns[0].text);
+    assert.equal(new Set(runs.map(r=>r.turns.at(-1).text)).size,3);
+    for (const [i,r] of runs.entries()) {
+      const d = plan.distances[Math.floor(i/3)];
+      assert.equal(r.turns.length,d+1);
+      assert.equal(r.padding,Math.max(0,d-2));
+      assert.equal(r.background,Math.min(1,d-1));
+      assert.deepEqual(r.turns.slice(0,d),runs.at(-1).turns.slice(0,d));
+      assert.ok(r.turns.slice(0,d).every(t=>t.assistant && !t.check && t.text !== '原题'));
+      assert.deepEqual(r.turns.at(-1),runs[i%3].turns.at(-1));
+      assert.deepEqual(r.turns.at(-1).check.evidenceTurns,[1]);
+      assert.equal(r.turns.at(-1).check.scoring,mode === 'cross-scheduled' ? 'code' : undefined);
+    }
+  }
+  assert.equal(fullHistoryDistances([112],4,true),'29,57,85,113');
+  assert.throws(()=>fullHistoryDistances([1],3,true));
+});
+
 test('paper scale, deterministic selection, no fabricated extra questions for duplicate histories', () => {
   assert.deepEqual([112,500,2000,5000,7000].map(paperSize), [10,20,50,100,140]);
   for (const n of [0, -1, 1.2, 501]) assert.throws(() => makePlan('paper',n));
@@ -233,6 +259,16 @@ test('judges get the recorded reply only when it was part of the replay evidence
   assert.deepEqual(evidenceFor(), [{ user: 'colour?', assistant: 'blue' }]);
   delete history[0].assistant;
   assert.deepEqual(evidenceFor(), ['colour?']);
+});
+
+test('cross-distance curves exclude an incomplete project at every distance in every group', () => {
+  const ids = [{id:'native'},...variants];
+  const rows = ids.flatMap(({id}) => [10,20].flatMap(d => ['p','q'].map(sourceId =>
+    point(id, sourceId + d, { sourceId, recentDistance:d, correct:sourceId === 'p',
+      status:id === 'float' && d === 20 && sourceId === 'q' ? 'error' : 'ok' }))));
+  const curve = decaySeries(ids, rows, 'distance', [10,20]);
+  assert.deepEqual(curve.map(p=>[p.n,p.planned,...p.scores.map(s=>s.accuracy)]),[[1,2,1,1,1],[1,2,1,1,1]]);
+  assert.ok(decaySeries(ids, rows, 'distance', [10,20,30]).every(p=>p.n===0));
 });
 
 test('decay uses latest evidence and the same judged trials across A/B/C without imputing zero', () => {

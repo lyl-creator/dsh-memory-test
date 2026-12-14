@@ -28,7 +28,7 @@ SOURCES = {
         reviewed-chat.mjs reviewed.mjs reviewed/index.json reviewed/questions.json run.mjs scoring.mjs
         timlmembench.mjs web.mjs web_client.py web-compare.mjs fixtures/lifecycle.jsonl fixtures/long-replay.jsonl""",
     "gui": """app.js datasets.mjs harness.mjs index.html library.js memory.svg paper.js pdf.mjs
-        report.mjs results.js server.mjs service.js style.css windows-job.cs""",
+        report.mjs results.js server.mjs service.js style.css theme.js windows-job.cs""",
 }
 PRIVATE = re.compile(rb"sk-[a-zA-Z0-9_-]{28,}|gh[pousr]_[a-zA-Z0-9]{25,}|github_pat_[a-zA-Z0-9_]{30,}|"
                      rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|https?://127\.0\.0\.1:\d+/\?token=[\w.-]{15,}")

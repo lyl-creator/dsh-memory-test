@@ -72,7 +72,6 @@ function settings() {
     limit: Number(el('limit').value), pointCount: count.value ? Number(count.value) : null,
     dataPath: el('dataPath').disabled ? undefined : el('dataPath').value,
     historyMode: el('historyMode').disabled ? undefined : el('historyMode').value,
-    abstention: el('abstention').checked,
   };
 }
 
@@ -82,7 +81,10 @@ export function paperParams() {
 
 export function updatePaper(active, lengths, request) {
   el('paper-settings').hidden = count.disabled = !active;
-  if (!active) return;
+  if (!active) {
+    el('paper-estimate').textContent = '';
+    return;
+  }
   const config = settings();
   const current = JSON.stringify(config);
   if (key !== current) {
@@ -94,21 +96,22 @@ export function updatePaper(active, lengths, request) {
   const single = config.dataset === 'longmemeval';
   const targets = lengths?.map(len => config.pointCount ?? paperSize(len));
   const total = targets?.reduce((n,x) => n+x,0) ?? (config.pointCount && config.limit * config.pointCount);
-  const history = lengths?.reduce((n,x) => n+x,0);
+  const history = saved ? saved.sections.reduce((n,s) => n+s.history,0) : lengths?.reduce((n,x) => n+x,0);
   const turns = saved?.turns ?? (history ? history + total : null);
   count.placeholder = targets?.length ? '自动 · 每段 ' + [...new Set(targets)].join(' / ') + ' 题' : '按实际历史长度自动分配';
-  el('paper-estimate').textContent = (history ? '每次 ' + history.toLocaleString() + ' 轮历史。' : '')
-    + (saved ? '每组共 ' + saved.total * repeats + ' 题。' : total ? '每组目标 ' + total * repeats + ' 题。' : '按每段长度自动分配题数。')
-    + (turns && !single ? '预计 ' + (turns * repeats).toLocaleString() + ' 轮。' : '')
-    + (single ? '每题独立预置历史，单轮提问。' : config.historyMode === 'live' ? '实时模式会逐轮调用模型。' : '')
-    + (config.dataset === 'timlmembench' ? '优先保留标注题，另补复核题。'
-      : config.dataset.startsWith('mrcr-') ? '按次序定位原回复，重复历史分开选题。'
-      : '根据原始用户发言出题。')
-    + (saved ? (saved.total < saved.requested ? '已按可用题量出卷。' : '') : '题数为上限，预览显示实际题量。');
+  const stats = [
+    history && (history * repeats).toLocaleString() + ' 轮历史',
+    saved ? saved.total * repeats + ' 题' : total && '目标 ' + total * repeats + ' 题',
+    turns && !single && (saved ? '共 ' : '预计 ') + (turns * repeats).toLocaleString() + ' 轮',
+  ].filter(Boolean);
+  el('paper-estimate').textContent = (stats.length ? '每组 ' + stats.join(' · ') + '。' : '根据历史长度自动选题。')
+    + (single ? '每题独立预置历史，单轮提问。' : config.historyMode === 'live' ? '实时对话逐轮调用模型。'
+      : config.historyMode === 'recorded' ? '原文回放，仅考题现场作答。' : '')
+    + (saved ? (saved.total < saved.requested ? '已按可用题量出卷。' : '') : '实际题数见预览。');
   prepare.disabled = busy;
   prepare.textContent = busy ? '正在制卷…' : saved ? '查看已保存的试卷' : '生成并预览试卷';
   status.textContent = saved ? '已锁定 ' + saved.id.slice(0,12) + ' · A/B/C 共用'
-    : '可先预览。直接开始会自动保存，同配置各组复用同一份。';
+    : '开始时自动保存，A/B/C 同配置共用一份试卷。';
   prepare.onclick = async () => {
     if (saved) return open();
     if (!count.reportValidity() || !el('limit').reportValidity()) return;

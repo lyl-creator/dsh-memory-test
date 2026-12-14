@@ -94,6 +94,9 @@ input::placeholder { color: #646a81; }
 .status { color: #effaff; background: #ffffff21; border-radius: 24px; padding: 4px 11px; font-size: .75rem; white-space: nowrap; }
 .status.running { color: #69430c; background: #fff0d0; }
 .status.completed { color: #14563d; background: #d5f2e3; }
+#cancel-run { color: #fff; border: 1px solid #ffbec4; background: #8f243b; border-radius: 7px; padding: 5px 12px; white-space: nowrap; }
+#cancel-run:hover:not(:disabled) { background: #b32543; }
+.status.cancelled { color: #363f54; background: #dde5f5; }
 .status.failed { color: #88212d; background: #ffe0e5; }
 #progress-block { margin-top: 16px; max-width: 62%; }
 .progress-label { display: flex; justify-content: space-between; font-size: .79rem; }
