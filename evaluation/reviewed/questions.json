@@ -533,9 +533,6 @@
     [[2,6],"青河项目目前有效的端口是多少？","未提供","8138"],
     [[1,4,7],"多次调整后青禾的最终预算是多少？","1060元","880元"]
   ],
-  "longmemeval-1": [
-    [[1,2],"甲项目调整后的预算是多少？","800元","500元"]
-  ],
   "chat-2000-m01-2": [
     [[120,130],"周日冰箱里剩多少米饭和鸡蛋？后来我掰给汤团的具体是哪一部分？","半盒米饭，两个鸡蛋，给了蛋黄"],
     [[1537,1779],"给一诺寄生日礼物的收件城市和预算是什么？","成都，80元"]
@@ -718,13 +715,5 @@
     [[6691,6692],"那次七个人一起吃饭，原先每人算多少钱？后来谁专程到工位退了我多少？","每人58元，小赵退了两元"],
     [[6748],"二月二十四日我说键盘送去换的是什么部件，哪天送的，花了多少钱？","键帽模块，周三送的，40元"],
     [[6532,6782],"汤团占领沙发后我一坐起来有什么麻烦？后来它做什么又让我立刻投降？","沾了一屁股毛，它一打呼噜我就投降"]
-  ],
-  "longds-netflix-task2": [
-    [[2],"For the opening shortlist sensitivity check, what 2015 minimum did I relax, to what level, and which one remained the main guard?","At least 3 titles relaxed to 1, with 3 retained for the main analysis"],
-    [[4,17],"How did my first equal-credit rule and normal lead-credit rule allocate a multi-country title?","Initially equal shares. Normal lead assigns three fifths to the first country, the other two fifths equally to the rest."],
-    [[12,13],"What maturity weight applied again when I ended the temporary score adjustment?","One fifth","Two fifths"],
-    [[19,20],"After the temporary heavier lead emphasis, what first-country share and observed date range did I restore or specify for the new calendar?","Three fifths, 2016 through 2021","Four fifths"],
-    [[22],"Which four generic labels did I demote below every specific family in the tightened assignment?","International Movies, International TV Shows, Movies, TV Shows"],
-    [[26],"For the collaboration-only check, what country-count restriction and starting and ending footprint guards did I specify?","More than one country, minimum 1 at the start and 5 at the end"]
   ]
 }

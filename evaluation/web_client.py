@@ -35,6 +35,8 @@ class Harness:
         self.transport = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
         self.authority = url.netloc
         self.created = {}
+        self.memory_events = False
+        self.observed = set()
         self.inflight = None
         self.cancelled = threading.Event()
         self.origin = url.scheme + "://" + url.netloc
@@ -156,9 +158,11 @@ class Harness:
             request["beforeSeq"] = first
         return [events[key] for key in sorted(events)]
 
-    def create(self, cwd, title, selection=None):
+    def create(self, cwd, title, selection=None, observe=False):
         session = self.session("create", {"cwd": cwd})["sessionId"]
         self.created[session] = None
+        if observe and self.memory_events:
+            self.observed.add(session)
         if selection:
             selected = self.replay({"sessionId": session, "selection": selection})["selected"]
             if any(selected.get(key) != selection[key] for key in ("provider", "model")):
@@ -170,8 +174,10 @@ class Harness:
         try:
             data = self.request_json("/api/dsh-eval-replay", payload, timeout,
                                      readonly=payload is None or bool(payload.get("measure")))
-            if payload is None and data.get("version") != 1:
+            if not isinstance(data, dict) or (payload is None and data.get("version") != 1):
                 raise ValueError("unsupported replay bridge")
+            if payload is None:
+                self.memory_events = data.get("memoryEvents") is True
             return data
         except (OSError, http.client.HTTPException, ValueError) as error:
             if payload is None:
@@ -187,7 +193,7 @@ class Harness:
         if assistant is None:
             return self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold)
         queued = self.replay({"sessionId": session, "requestId": request_id, "user": prompt,
-                              "assistant": assistant, "notify": True})
+                              "assistant": assistant, "notify": True, "observe": session in self.observed})
         notify = queued.get("notify") is True
         completed = False
         try:
@@ -218,7 +224,7 @@ class Harness:
             users = [e["data"]["source"].get("rpcId") for e in events
                      if e["type"] == "user/message" and e["data"].get("source", {}).get("kind") == "user"]
             if users == [request_id] and any(e["type"] == "turn/end" for e in events):
-                return events
+                return events, notice.get("observation")
         except (HarnessError, KeyError, TypeError, AttributeError):
             pass
         return None
@@ -243,13 +249,22 @@ class Harness:
                 raise HarnessError("达到阈值后 Harness 压缩失败，请查看会话记录。")
         if self.cancelled.is_set():
             raise HarnessError("评测已终止")
+        observe = session in self.observed
+        if observe and not notify:
+            try:
+                observe = self.replay({"sessionId": session, "requestId": request_id, "observe": True},
+                                      timeout=2).get("observing") is True
+            except HarnessError:
+                observe = False
         submitted = time.time_ns() / 1_000_000
         self.session("prompt", {"sessionId": session, "requestId": request_id, "mode": "queue",
                                 "content": [{"type": "text", "text": prompt}]})
         stop = time.monotonic() + timeout_ms / 1000
-        events = self.notified(session, request_id, after, timeout_ms) if notify else None
-        notified = events is not None
+        notice = self.notified(session, request_id, after, timeout_ms) if notify else None
+        notified = notice is not None
+        observation = None
         if notified:
+            events, observation = notice
             cursor = events[-1]["seq"]
         while not notified:
             if self.cancelled.is_set():
@@ -278,6 +293,25 @@ class Harness:
             raise HarnessError("会话日志缺少本次输入，无法核对轮次")
         self.created[session] = cursor
         result = project_turn(events, session, submitted)
+        # Recorded histories normally include the measurements in the completion
+        # notice. Live answers and notification fallback read only this request.
+        if observe and not notified:
+            try:
+                reply = self.replay({"sessionId": session, "requestId": request_id, "readObservation": True},
+                                    timeout=2)
+                if reply.get("requestId") == request_id:
+                    observation = reply.get("observation")
+            except HarnessError:
+                pass
+        if observe and isinstance(observation, dict) and isinstance(observation.get("records"), list):
+            result["records"].extend(row for row in observation["records"]
+                                     if isinstance(row, dict) and row.get("type") in ("memory-write", "recall"))
+            injection = observation.get("injection")
+            if isinstance(injection, dict) and isinstance(injection.get("bytes"), int):
+                for row in result["records"]:
+                    if row.get("type") == "call" and row.get("purpose") == "conversation":
+                        row["injection"] = injection
+                        break
         if notify:
             result["notification"] = notified
         if check:
@@ -348,7 +382,7 @@ def project_turn(events, session, submitted):
 
 def main():
     host = None
-    # Node writes UTF-8 JSONL. Windows text pipes otherwise use the system
+    # The desktop engine writes UTF-8 JSONL. Windows text pipes otherwise use the system
     # code page (e.g. GBK), silently corrupting prompts and workspace paths.
     for line in sys.stdin.buffer:
         try:

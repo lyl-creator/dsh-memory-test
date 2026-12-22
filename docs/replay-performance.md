@@ -32,5 +32,3 @@
 ## 复查方法
 
 用同一版本的 Harness、相同插件配置、相同数据集和历史模式分别运行两版。更新后重启本机 Harness 加载新回放桥。检查每次运行目录中的 `turns.jsonl`，筛选 `recordedAssistant` 为真的轮次，使用最后一条的 `submittedAt + wallMs` 减去第一条的 `submittedAt` 计算毫秒数。新版桥正常命中时该轮的 `notification` 为真。检查 `events` 中的 `compaction` 和 `shadowed` 核对压缩覆盖。
-
-项目自动化检查位于 `evaluation/web-client.test.mjs` 和 `gui/server.test.mjs`。将 `DSH_GUI_TEST_CLI` 指向本机安装的 Harness 入口 `lib/bin.js` 后运行 `node --test evaluation/web-client.test.mjs gui/server.test.mjs`。测试会在隔离目录中加载本地测试模型和写入探针。

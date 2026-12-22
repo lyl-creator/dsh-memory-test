@@ -1,37 +1,59 @@
-# dsh-memory-test Windows 开发交接
+# DSH 记忆评测 · Windows 项目交接
 
-## 在 Windows 上接手
+本文记录 `v2.0.0` WinUI 3 单文件桌面版架构、维护入口与验证流程。
 
-1. 安装 Git for Windows、Node.js 24.9 或更新版本、Python 3.9 或更新版本，以及 ChatGPT 桌面应用。打开 PowerShell，用 `git --version`、`node --version` 和 `py -3 --version` 检查开发环境。[Git](https://git-scm.com/download/win) · [Node.js](https://nodejs.org/en/download/) · [Python](https://www.python.org/downloads/windows/) · [ChatGPT 桌面应用](https://learn.chatgpt.com/docs/windows/windows-app)
-2. 在 PowerShell 进入你放项目的目录，克隆评测工具。
+## 1. 当前架构与交付状态
 
-   ```powershell
-   git clone https://github.com/lyl-creator/dsh-memory-test.git
-   Set-Location dsh-memory-test
-   ```
+正式应用采用 **C#、WinUI 3（Windows App SDK 2.7.2）和 .NET 10**，以单文件自包含压缩方式发布（`DSH-Memory.exe`）。
 
-3. 如果要保留 Linux 上的缓存和报告，从原机器备份或迁移包复制 `data/datasets/`、`data/timlmembench-zh/` 和 `data/gui-runs/`，放到 Windows 仓库根目录下的 `data/`。只继续开发代码时，可以直接使用克隆好的仓库。
-4. 双击 `launch-windows.cmd` 打开评测 GUI。需要跑 MRCR 时，选用数据集，点「启动 DSH」，自动连接后点「打开 DSH」。首次使用 Windows 上的 Harness 时，登录你的模型服务，并确认待测插件及 A/B/C 配置已经就绪。[完整 Windows 评测步骤](windows-mrcr.md)
-5. 在 Windows 的 ChatGPT 桌面应用登录同一个账号，切到 **Codex**。打开刚克隆的整个 `dsh-memory-test` 文件夹，新建本地开发会话，让 Codex 读取仓库内的 `docs/windows-handoff.md`。可以直接粘贴下方的开场消息。[桌面应用快速入门](https://learn.chatgpt.com/docs/app)
-
-## 项目约定和本机数据
-
-- 评测工具的主分支是 `main`。当前只验收 Windows x64。[GitHub Actions](https://github.com/lyl-creator/dsh-memory-test/actions)
-- 桌面版运行 `dist\DSH-Memory.exe`，构建命令见 [README](../README.md)。浏览器版入口是 `launch-windows.cmd`。MRCR 的启动脚本是 `evaluation/launch-replay.mjs`，会先查找已安装的兼容 DSH `0.2.2-rc.5`。Harness Web 中的 A/B/C 插件状态由使用者手动切换。
-- 数据集缓存和评测报告保存在各机器的 `data/` 目录。复制过来的历史报告可在「评测记录」查看，其中记录的会话 ID 和文件路径仍对应原运行环境。
-- Windows 端在 Harness 中登录模型服务并配置待测插件。Harness 的原聊天会话保存在原机器。
-- 待测插件在另一个仓库维护。如果也要继续开发插件，请另外打开插件仓库，并迁移原机器上未提交的插件改动。[DSH-Project](https://github.com/lyl-creator/DSH-Project)
-
-## 发给 Windows 上 Codex 的第一条消息
-
-> 继续在这个本地 dsh-memory-test 仓库开发。请先读取 README.md、docs/windows-handoff.md 和 docs/windows-mrcr.md，并核对 Git 状态。Windows 从 launch-windows.cmd 启动。MRCR 通过 evaluation/launch-replay.mjs 复用已安装的兼容 Harness，A/B/C 插件状态由我在 Harness 中手动切换。当前只需支持 Windows。先验证启动器、现有测试和 GUI，再按我接下来的需求修改。
-
-## 常用验证
-
-```powershell
-node --test --test-isolation=none evaluation/metrics.test.mjs evaluation/longmemeval.test.mjs evaluation/launch-replay.test.mjs evaluation/web-client.test.mjs evaluation/research.test.mjs gui/server.test.mjs
+```text
+WinUI 3 桌面窗口（DirectComposition 高刷滚动 · Mica 背景 · NavigationView）
+  └─ Engine.Call → Dispatch（进程内调用）
+       ├─ 数据集转换与试卷准备 → Python → replay.jsonl / paper.json
+       ├─ 回放与判分 → Python web_client.py ↔ 本机 Harness Web
+       │                                      └─ replay-web.mjs / 被测插件 / 模型
+       └─ 观测事件、判分和统计 → gui-runs → WinUI 3 结果页 / SkiaSharp PDF / CSV & Markdown 导出
 ```
 
-将 `$env:DSH_TEST_TIML='data/timlmembench-zh'` 指向已下载的缓存，可用首段真实数据验证强制 GBK 环境下的 UTF-8 会话往返。此测试仅使用本地模拟 Web 服务。
+- **便携包**：`dist/DSH-Memory-Windows-x64.zip` 包含单文件 `DSH-Memory.exe`（内置 .NET 10、WinUI 3 / Windows App Runtime 与 PDF 组件）、15 个 `evaluation/` 运行文件、嵌入式 Python 与许可文件。
+- **用户数据**：保存在 `data/`（`datasets/`、`timlmembench-zh/`、`gui-runs/`、`papers/`、`theme.txt`、`preferences.json`）。升级时保留 `data/` 目录。不要提交或分享运行目录。
 
-需要运行依赖真实 Harness 可执行文件的完整测试时，按仓库的 GitHub Actions 配置安装兼容版本并设置 `DSH_GUI_TEST_CLI`。[CI 配置](../.github/workflows/evaluation.yml)
+## 2. 维护入口
+
+| 入口 | 职责 |
+|---|---|
+| `desktop/App.xaml(.cs)`、`GlobalUsings.cs`、`Ui.cs` | 应用入口、主题切换、DWM 标题栏同步、原生 `ScrollView`（`IgnoredInputKinds = MouseWheel` + Windows 11 设置风格滚轮步距）、对话框与通用控件。 |
+| `desktop/Workbench.cs`、`Navigation.cs`、`Settings.cs` | 主窗口布局、`NavigationView` 覆盖式侧边栏、偏好设置、评测配置表单、自适应轮询。 |
+| `desktop/Dialogs.cs`、`Experiments.cs`、`Storage.cs`、`Updates.cs` | 数据集库、环境与连接、虚拟化评测记录（`ItemsRepeater`）、对照实验、占用统计与清理、GitHub Releases 更新检查。 |
+| `desktop/Results.cs`、`Report.cs`、`Export.cs`、`Pdf.cs` | 结果页（`SelectorBar` 懒加载标签、向量衰减曲线、虚拟化逐题判定）、研究观测表格、UTF-8 BOM CSV/Markdown 与 SkiaSharp PDF 导出。 |
+| `desktop/Engine.cs`、`WindowsJob.cs` | 根目录解析（兼容单文件自解压路径）、进程内路由、Python 调用、子进程生命周期管理。 |
+| `desktop/Core/*.cs` | 本机 Harness 探测与托管、固定试卷、距离/延时方案、回放执行、规则与语义评分、遥测聚合（粗排/重排、生命周期、增量压缩、错误归因）、对照统计与缓存。 |
+| `evaluation/` | 数据集目录、转换脚本、人工复核题库、本机 Harness Web 协议客户端与回放桥 `replay-web.mjs`。 |
+| `tests/`、`portable/`、`.github/workflows/` | 引擎单元测试、本机 Harness 集成测试、便携包构建与冒烟验证。 |
+
+## 3. 核心评测规则
+
+- 支持单次测试、新建对照实验、继续已有实验。首组有效记录锁定公共参数；三组齐全自动生成对比报告，两组可手动合并。组别标签不替用户切换插件。
+- 对照组共享相同数据、试卷和关键配置。原角色回放与实时模式均保留 Harness 原生压缩，额外阈值不修改模型窗口。
+- 缺失的观测指标保持 `null`（显示 `—`），不计为零。
+- `Report.cs` 与 `Ui.cs` 中的 WinRT 画刷/字体均采用惰性初始化，确保 `Export.Write` / `Pdf.Write` 在后台线程安全调用。
+
+## 4. 构建与验证
+
+环境要求：Windows x64、.NET 10 SDK、Python 3.11+、PowerShell 7。
+
+```powershell
+# 源码单文件构建
+.\build-windows.ps1
+
+# 单元与数据测试
+py -3 -B evaluation/test_dialogues.py
+dotnet run --project tests -c Release -- . --check
+
+# 官方便携包构建与冒烟测试
+py -3 -B portable/build.py
+.\portable\smoke.ps1
+
+# 本机 DeepSeek Harness 三组对照集成测试
+py -3 -B tests/harness_smoke.py
+```

@@ -1,0 +1,220 @@
+[
+  {
+    "id": "chat-112",
+    "family": "中文陪伴记忆 2.2",
+    "scale": "112 轮 · 快速验证",
+    "label": "中文陪伴记忆 2.2 · 112 轮 · 快速验证",
+    "source": "https://github.com/Ornn8/chat-memory-benchmark/tree/main/benchmark-2.2",
+    "description": "中文 · 事实更新和隐含指代。选取不超过上限的开发题，每个人物最多 3 题，每题独立回放。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "chat-500",
+    "family": "中文陪伴记忆 2.2",
+    "scale": "≤ 500 轮 · 双人物",
+    "label": "中文陪伴记忆 2.2 · ≤ 500 轮 · 双人物",
+    "source": "https://github.com/Ornn8/chat-memory-benchmark/tree/main/benchmark-2.2",
+    "description": "中文 · 事实更新和隐含指代。选取不超过上限的开发题，每个人物最多 3 题，每题独立回放。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "chat-2000",
+    "family": "中文陪伴记忆 2.2",
+    "scale": "≤ 2,000 轮 · 双人物",
+    "label": "中文陪伴记忆 2.2 · ≤ 2,000 轮 · 双人物",
+    "source": "https://github.com/Ornn8/chat-memory-benchmark/tree/main/benchmark-2.2",
+    "description": "中文 · 事实更新和隐含指代。选取不超过上限的开发题，每个人物最多 3 题，每题独立回放。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "chat-m01",
+    "family": "中文陪伴记忆 2.2",
+    "scale": "≤ 7,043 轮 · 宋雨橙",
+    "label": "中文陪伴记忆 2.2 · ≤ 7,043 轮 · 宋雨橙",
+    "source": "https://github.com/Ornn8/chat-memory-benchmark/tree/main/benchmark-2.2",
+    "description": "中文 · 事实更新和隐含指代。选取不超过上限的开发题，每个人物最多 3 题，每题独立回放。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "chat-m02",
+    "family": "中文陪伴记忆 2.2",
+    "scale": "≤ 5,413 轮 · 孟远舟",
+    "label": "中文陪伴记忆 2.2 · ≤ 5,413 轮 · 孟远舟",
+    "source": "https://github.com/Ornn8/chat-memory-benchmark/tree/main/benchmark-2.2",
+    "description": "中文 · 事实更新和隐含指代。选取不超过上限的开发题，每个人物最多 3 题，每题独立回放。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "beam-128k",
+    "family": "BEAM",
+    "scale": "128K · 上游 100K",
+    "label": "BEAM · 128K · 上游 100K",
+    "source": "https://github.com/mohammadtavakoli78/BEAM",
+    "description": "英文 · 知识更新、信息抽取、跨会话推理。每档前 3 段各选 1 题，10M 取第 1 段的更新题。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "beam-500k",
+    "family": "BEAM",
+    "scale": "500K",
+    "label": "BEAM · 500K",
+    "source": "https://github.com/mohammadtavakoli78/BEAM",
+    "description": "英文 · 知识更新、信息抽取、跨会话推理。每档前 3 段各选 1 题，10M 取第 1 段的更新题。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "beam-1m",
+    "family": "BEAM",
+    "scale": "1M",
+    "label": "BEAM · 1M",
+    "source": "https://github.com/mohammadtavakoli78/BEAM",
+    "description": "英文 · 知识更新、信息抽取、跨会话推理。每档前 3 段各选 1 题，10M 取第 1 段的更新题。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "beam-10m",
+    "family": "BEAM",
+    "scale": "10M · 极长",
+    "label": "BEAM · 10M · 极长",
+    "source": "https://github.com/mohammadtavakoli78/BEAM",
+    "description": "英文 · 知识更新、信息抽取、跨会话推理。每档前 3 段各选 1 题，10M 取第 1 段的更新题。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "halu-160k",
+    "family": "HaluMem",
+    "scale": "160K · Medium",
+    "label": "HaluMem · 160K · Medium",
+    "source": "https://github.com/MemTensor/HaluMem",
+    "description": "英文 · 记忆冲突与更新。前 3 位用户，取各自最后一个有题的会话，优先考查状态更新。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "halu-1m",
+    "family": "HaluMem",
+    "scale": "1M · Long",
+    "label": "HaluMem · 1M · Long",
+    "source": "https://github.com/MemTensor/HaluMem",
+    "description": "英文 · 记忆冲突与更新。前 3 位用户，取各自最后一个有题的会话，优先考查状态更新。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "persona-32k",
+    "family": "PersonaMem",
+    "scale": "32K",
+    "label": "PersonaMem · 32K",
+    "source": "https://github.com/bowen-upenn/PersonaMem",
+    "description": "英文 · 用户偏好与画像。选择前 3 段匹配历史中各自最长的题，按选项自动评分。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "persona-128k",
+    "family": "PersonaMem",
+    "scale": "128K",
+    "label": "PersonaMem · 128K",
+    "source": "https://github.com/bowen-upenn/PersonaMem",
+    "description": "英文 · 用户偏好与画像。选择前 3 段匹配历史中各自最长的题，按选项自动评分。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "persona-1m",
+    "family": "PersonaMem",
+    "scale": "1M",
+    "label": "PersonaMem · 1M",
+    "source": "https://github.com/bowen-upenn/PersonaMem",
+    "description": "英文 · 用户偏好与画像。选择前 3 段匹配历史中各自最长的题，按选项自动评分。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "timlmembench",
+    "label": "TimlMemBench 中文",
+    "description": "中文记忆题，助手实时回答",
+    "source": "https://github.com/lyirs/TimlMemBench"
+  },
+  {
+    "id": "mrcr-4096-8192",
+    "label": "MRCR v2 · 4–8K",
+    "description": "8 针 · 英文 · 按原角色回放 · 每档取前 10 段",
+    "source": "https://github.com/google-deepmind/eval_hub/tree/master/eval_hub/mrcr_v2",
+    "exactReplay": true,
+    "family": "MRCR v2",
+    "scale": "4–8K"
+  },
+  {
+    "id": "mrcr-8192-16384",
+    "label": "MRCR v2 · 8–16K",
+    "description": "8 针 · 英文 · 按原角色回放 · 每档取前 10 段",
+    "source": "https://github.com/google-deepmind/eval_hub/tree/master/eval_hub/mrcr_v2",
+    "exactReplay": true,
+    "family": "MRCR v2",
+    "scale": "8–16K"
+  },
+  {
+    "id": "mrcr-16384-32768",
+    "label": "MRCR v2 · 16–32K",
+    "description": "8 针 · 英文 · 按原角色回放 · 每档取前 10 段",
+    "source": "https://github.com/google-deepmind/eval_hub/tree/master/eval_hub/mrcr_v2",
+    "exactReplay": true,
+    "family": "MRCR v2",
+    "scale": "16–32K"
+  },
+  {
+    "id": "mrcr-32768-65536",
+    "label": "MRCR v2 · 32–64K",
+    "description": "8 针 · 英文 · 按原角色回放 · 每档取前 10 段",
+    "source": "https://github.com/google-deepmind/eval_hub/tree/master/eval_hub/mrcr_v2",
+    "exactReplay": true,
+    "family": "MRCR v2",
+    "scale": "32–64K"
+  },
+  {
+    "id": "mrcr-65536-131072",
+    "label": "MRCR v2 · 64–128K",
+    "description": "8 针 · 英文 · 按原角色回放 · 每档取前 10 段",
+    "source": "https://github.com/google-deepmind/eval_hub/tree/master/eval_hub/mrcr_v2",
+    "exactReplay": true,
+    "family": "MRCR v2",
+    "scale": "64–128K"
+  },
+  {
+    "id": "mrcr-131072-262144",
+    "label": "MRCR v2 · 128–256K",
+    "description": "8 针 · 英文 · 按原角色回放 · 每档取前 10 段",
+    "source": "https://github.com/google-deepmind/eval_hub/tree/master/eval_hub/mrcr_v2",
+    "exactReplay": true,
+    "family": "MRCR v2",
+    "scale": "128–256K"
+  },
+  {
+    "id": "mrcr-262144-524288",
+    "label": "MRCR v2 · 256–512K",
+    "description": "8 针 · 英文 · 按原角色回放 · 每档取前 10 段",
+    "source": "https://github.com/google-deepmind/eval_hub/tree/master/eval_hub/mrcr_v2",
+    "exactReplay": true,
+    "family": "MRCR v2",
+    "scale": "256–512K"
+  },
+  {
+    "id": "mrcr-524288-1048576",
+    "label": "MRCR v2 · 512–1024K",
+    "description": "8 针 · 英文 · 按原角色回放 · 每档取前 10 段",
+    "source": "https://github.com/google-deepmind/eval_hub/tree/master/eval_hub/mrcr_v2",
+    "exactReplay": true,
+    "family": "MRCR v2",
+    "scale": "512–1024K"
+  }
+]

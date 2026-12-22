@@ -3,14 +3,11 @@ import csv
 import io
 import json
 import re
-import shutil
 import sys
 import urllib.request
 from pathlib import Path
 
 MRCR = "https://storage.googleapis.com/mrcr_v2/"
-LONGDS = "https://huggingface.co/datasets/zjunlp/LongDS/resolve/6b448459c333ecc050a2e89fcc65c0e044d763ac/"
-NETFLIX = "business/netflix_movies_and_tv_shows/task2"
 BANDS = tuple(zip((4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288),
                   (8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576)))
 
@@ -62,39 +59,14 @@ def download_mrcr(low, high, target, count):
     return converted
 
 
-def download_longds(target):
-    base = LONGDS + "task/longds_v1.1/" + NETFLIX + "/"
-    with get(base + "task.json") as source:
-        tasks = json.load(source)
-    with get(base + "metadata.json") as source:
-        metadata = json.load(source)
-    labels = {entry["turn"]: entry for entry in metadata}
-    turns = []
-    for task in tasks:
-        number = task["turn_id"]
-        if number != len(turns) + 1:
-            raise ValueError("Unexpected LongDS turn order")
-        evidence = sorted(set(labels[number]["depends_tasks"]))
-        text = "\n\n".join(filter(None, [task["context"], task["question"]]))
-        if not turns:
-            text = "Input file in this workspace: netflix_titles.csv\n\n" + text
-        turns.append({"text": text, "check": {"expected": [json.dumps(task["answer"], ensure_ascii=False)],
-                     "needsMemory": bool(evidence), "evidenceTurns": evidence, "compact": False}})
-    result = {"id": "longds-netflix-task2", "category": "多轮数据分析", "assets": ["netflix_titles.csv"], "turns": turns}
-    (target / "replay.jsonl").write_text(json.dumps(result, ensure_ascii=False) + "\n", encoding="utf-8")
-    with get(LONGDS + "data/longds/" + NETFLIX + "/data/netflix_titles.csv") as source:
-        with (target / "netflix_titles.csv").open("wb") as output:
-            shutil.copyfileobj(source, output)
-    return 1
-
-
 def main(kind, target, count):
     target = Path(target)
     if kind.startswith(("chat-", "beam-", "halu-", "persona-")):
         from dialogues import convert
         return convert(kind, target)
-    if kind == "longds-netflix":
-        return download_longds(target)
+    if kind == "timlmembench":
+        from timl import convert
+        return convert(target)
     low, high = map(int, kind.removeprefix("mrcr-").split("-"))
     if (low, high) not in BANDS:
         raise ValueError("Unknown MRCR band")

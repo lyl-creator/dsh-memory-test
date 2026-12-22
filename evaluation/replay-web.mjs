@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -6,9 +8,105 @@ export const inject = ['connection', 'sessions', 'llm', 'agents', 'tokenMeter'];
 const managed = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const text = value => typeof value === 'string' && value.trim() && Buffer.byteLength(value) <= 2_000_000;
 
+// Resolve from the running host, never from the evaluator's directory. A manual
+// Web connection may not be the installation currently selected in the GUI.
+function runtimeVersion() {
+  if (isAbsolute(process.argv[1] ?? '')) {
+    const host = createRequire(process.argv[1]);
+    for (const name of ['@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh']) {
+      try {
+        const pkg = JSON.parse(readFileSync(host.resolve(name + '/package.json'), 'utf8'));
+        if (pkg.name === name && pkg.version) return pkg.version;
+      } catch { /* Some bundled desktop launches do not expose the manifest. */ }
+    }
+  }
+  return process.env.DSH_EVAL_MANAGED_VERSION || undefined;
+}
+
+// Retain only measurements for an explicitly armed evaluation turn. Do not
+// serialize plugin context, extracted facts, other session IDs or answer text.
+const measurement = value => Number.isFinite(value) && value >= 0;
+const count = value => Number.isSafeInteger(value) && value >= 0;
+const ref = (id, session, seq) => ({ session: session === id ? id : 'external', seq });
+function observedInjection(messages, sessionId) {
+  if (!Array.isArray(messages)) return;
+  const references = [];
+  let bytes = 0;
+  for (const message of messages) {
+    if (message?.source?.kind !== 'runtime-context' || !Array.isArray(message.source.sections)) continue;
+    for (const section of message.source.sections) {
+      if (section?.name !== 'dsh-semantic-memory' || typeof section.text !== 'string') continue;
+      bytes += Buffer.byteLength(section.text);
+      for (const line of section.text.split(/\r?\n/u)) {
+        const match = / \[(?:([^:\]\n]+):)?(\d+)\]$/u.exec(line);
+        if (match && count(Number(match[2]))) references.push(ref(sessionId, match[1] ?? sessionId, Number(match[2])));
+        if (references.length > 4096) return;
+      }
+    }
+  }
+  // An unfamiliar non-empty format cannot prove that no evidence was injected.
+  return { bytes, references: bytes && !references.length ? undefined : references };
+}
+
 export function apply(ctx) {
+  const harnessVersion = runtimeVersion();
   const root = resolve(process.env.DSH_EVAL_REPLAY_ROOT ?? fileURLToPath(new URL('../data/gui-runs', import.meta.url)));
   const pending = new Map();
+  const observations = new WeakMap();
+  function readObservation(session, requestId) {
+    const turn = observations.get(session);
+    if (!turn?.matched || turn.requestId !== requestId) return;
+    // Keep the same snapshot for a lost notification followed by a history read.
+    turn.sealed = true;
+    return { records: turn.records, injection: turn.injection?.bytes || turn.recall ? turn.injection : undefined };
+  }
+  ctx.on('semantic-memory/recall', (session, decision) => {
+    const turn = observations.get(session);
+    if (!turn?.matched || turn.sealed || !decision || turn.records.length >= 128) return;
+    const { searched, failed, search, candidates, preRerankCandidates } = decision;
+    if (typeof searched !== 'boolean' && failed !== true) return;
+    const event = { type:'recall', searched:typeof searched === 'boolean' ? searched : null, failed:failed === true };
+    const searchInfo = {};
+    if (count(search?.scannedFacts)) searchInfo.scannedFacts = search.scannedFacts;
+    if (count(search?.topK)) searchInfo.topK = search.topK;
+    if (count(search?.hashBits)) searchInfo.hashBits = search.hashBits;
+    for (const key of ['elapsedMs', 'hashMs', 'rerankMs']) {
+      if (measurement(search?.[key])) searchInfo[key] = search[key];
+    }
+    if (Object.keys(searchInfo).length) event.search = searchInfo;
+    if (Array.isArray(candidates) && candidates.length <= 4096 &&
+        candidates.every(c => typeof c?.session === 'string' && count(c.seq))) {
+      event.candidates = candidates.map(c => ref(session.id, c.session, c.seq));
+    }
+    if (Array.isArray(preRerankCandidates) && preRerankCandidates.length <= 4096 &&
+        preRerankCandidates.every(c => typeof c?.session === 'string' && count(c.seq))) {
+      event.preRerankCandidates = preRerankCandidates.map(c => ref(session.id, c.session, c.seq));
+    }
+    turn.recall = true;
+    turn.records.push(event);
+  }, { global:true });
+  ctx.on('semantic-memory/write', (session, values) => {
+    const turn = observations.get(session);
+    if (!turn?.matched || turn.sealed || !values || turn.records.length >= 128) return;
+    const event = { type:'memory-write', at:Date.now() };
+    for (const key of ['facts','codeBytes','databaseBytes','inserted','updated','evicted','deleted','entities','intents','slots']) {
+      if (count(values[key])) event[key] = values[key];
+    }
+    for (const key of ['ruleExtractionMs','modelExtractionMs','writeMs']) {
+      if (measurement(values[key])) event[key] = values[key];
+    }
+    turn.records.push(event);
+  }, { global:true });
+  ctx.on('semantic-memory/compress', (session, values) => {
+    const turn = observations.get(session);
+    if (!turn?.matched || turn.sealed || !values || turn.records.length >= 128) return;
+    const event = { type:'memory-compress', at:Date.now() };
+    for (const key of ['beforeTokens','afterTokens','mergedFacts']) {
+      if (count(values[key])) event[key] = values[key];
+    }
+    if (measurement(values.elapsedMs)) event.elapsedMs = values.elapsedMs;
+    turn.records.push(event);
+  }, { global:true });
   // Arm before the prompt: short turns can finish before the client starts waiting.
   // This observer never blocks the Harness event loop or replaces a session write.
   const watches = new Map();
@@ -19,6 +117,13 @@ export function apply(ctx) {
     watch.signal(false);
   }
   ctx.on('session/event', (session, event) => {
+    if (event.type === 'user/message' && event.data.source?.kind === 'user') {
+      const turn = observations.get(session);
+      if (turn) {
+        if (event.data.source.rpcId !== turn.requestId || turn.matched) observations.delete(session);
+        else turn.matched = true;
+      }
+    }
     const watch = watches.get(session.id);
     if (!watch || watch.session !== session) return;
     if (watch.events.length >= 512) return release(session.id, watch);
@@ -28,7 +133,7 @@ export function apply(ctx) {
       watch.matched = true;
     }
     if (watch.matched && event.type === 'turn/end') watch.signal(true);
-  }, { global: true });
+  }, { global: true, prepend: true });
 
   async function notification(sessionId, requestId, waitMs) {
     const watch = watches.get(sessionId);
@@ -45,7 +150,8 @@ export function apply(ctx) {
       if (!await Promise.race([agent.whenIdle().then(() => true), timeout])) return fallback();
       if (watches.get(sessionId) !== watch || !watch.consumed || ctx.agents.get(sessionId) !== agent ||
           agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return fallback();
-      return Response.json({ requestId, cursor: watch.session.seq - 1, events: watch.events });
+      return Response.json({ requestId, cursor: watch.session.seq - 1, events: watch.events,
+        observation: readObservation(watch.session, requestId) });
     } catch {
       return fallback();
     } finally {
@@ -56,7 +162,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.connection.fetch.register({
     path: '/api/dsh-eval-replay', methods: ['GET', 'POST'], requestBody: 'buffered',
     async fetch(request) {
-      if (request.method === 'GET') return Response.json({ version: 1, judge: true, pressure: true });
+      if (request.method === 'GET') return Response.json({ version: 1, judge: true, pressure: true, harnessVersion, memoryEvents:true });
       const input = await request.json().catch(() => null);
       if (typeof input?.sessionId !== 'string' || (!input.selection && (typeof input.requestId !== 'string' || !managed.test(input.requestId)))) {
         return Response.json({ error: '无效的回放请求' }, { status: 400 });
@@ -65,6 +171,8 @@ export function apply(ctx) {
       const existing = pending.get(sessionId);
       if (input.cancel === true) {
         if (existing?.requestId === requestId) pending.delete(sessionId);
+        const session = ctx.sessions.get(sessionId);
+        if (observations.get(session)?.requestId === requestId) observations.delete(session);
         const watch = watches.get(sessionId);
         if (watch?.requestId === requestId) release(sessionId, watch);
         return Response.json({ cancelled: true });
@@ -102,10 +210,17 @@ export function apply(ctx) {
         if (!session) return Response.json({ error: '评测会话已关闭' }, { status: 404 });
         return Response.json({ tokens: ctx.tokenMeter.measure(session).totalTokens });
       }
-      if (!text(user) || !text(assistant)) return Response.json({ error: '无效的历史消息' }, { status: 400 });
+      const session = ctx.sessions.get(sessionId);
+      if (!session) return Response.json({ error: '评测会话已关闭' }, { status: 404 });
+      if (input.readObservation === true) {
+        return Response.json({ requestId, observation:readObservation(session, requestId) });
+      }
+      const live = input.observe === true && user === undefined && assistant === undefined;
+      if (!live && (!text(user) || !text(assistant))) return Response.json({ error: '无效的历史消息' }, { status: 400 });
       for (const [id, value] of pending) if (value.expires < Date.now()) pending.delete(id);
       if (pending.has(sessionId)) return Response.json({ error: '该会话已有回放等待处理' }, { status: 409 });
-      const session = ctx.sessions.get(sessionId);
+      if (input.observe === true) observations.set(session, { requestId, records:[], matched:false });
+      if (live) return Response.json({ observing:true });
       const notify = input.notify === true && Boolean(session);
       if (notify) {
         release(sessionId, watches.get(sessionId));
@@ -121,6 +236,10 @@ export function apply(ctx) {
   }));
 
   ctx.on('llm/stream', async function* (request, next) {
+    if (!request.purpose && request.sessionId) {
+      const turn = observations.get(ctx.sessions.get(request.sessionId));
+      if (turn?.matched && !turn.sealed && !turn.injection) turn.injection = observedInjection(request.messages, request.sessionId);
+    }
     const entry = !request.purpose && pending.get(request.sessionId);
     if (!entry || entry.expires < Date.now()) {
       yield* next();

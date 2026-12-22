@@ -9,3 +9,8 @@ __pycache__/
 *.py[cod]
 .venv/
 /dsh-memory-test.desktop
+
+/desktop/bin/
+/desktop/obj/
+/tests/bin/
+/tests/obj/

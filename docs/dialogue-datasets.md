@@ -35,14 +35,8 @@
 - 中文与 HaluMem 的用户消息附时间。BEAM 保留时间锚点。连续用户消息在下一个助手回复前合并，PersonaMem 的画像以普通文本附加，不提升为系统指令。若截止位置还有用户消息，将其放在考题前。
 - 中文题使用原始证据轮，BEAM 映射用户消息 ID，HaluMem 仅在时间戳能唯一匹配时定位。无法唯一对应的证据不计入覆盖率，仍保留该题的记忆作答成绩。PersonaMem 采用单选判定，接受单个字母和带括号的字母，歧义回答判错。
 - 开放题先进行本地匹配，必要时另开评分会话使用参考答案、已定位的证据和可用的评分要求。答案与评分要求仅供评分端使用。逐题记录保留来源标识。
-- 代码位于 [Python 转换器](../evaluation/dialogues.py)、[数据集目录](../gui/datasets.mjs) 和 [Python Web 控制器](../evaluation/web_client.py)。本地缓存位于 `data/datasets/<档位>/`。删除某档不影响已有报告。
+- 代码位于 [Python 转换器](../evaluation/dialogues.py)、[数据集目录](../evaluation/catalog.json) 和 [Python Web 控制器](../evaluation/web_client.py)。本地缓存位于 `data/datasets/<档位>/`。删除某档不影响已有报告。
 
 ## 回归测试
 
-在仓库根目录的 PowerShell 中运行。第二条测试命令使用项目内安装的 Harness 及独立的本地模拟模型，无需账户或 API Key。
-
-```powershell
-py -3 evaluation/test_dialogues.py
-$env:DSH_GUI_TEST_CLI = 'data/eval-harness/node_modules/@deepseek-ai/dsh/lib/bin.js'
-node --test --test-isolation=none evaluation/research.test.mjs evaluation/web-client.test.mjs gui/server.test.mjs
-```
+在仓库根目录运行 py -3 -B evaluation/test_dialogues.py 和 dotnet run --project tests -c Release -- . --audit。
