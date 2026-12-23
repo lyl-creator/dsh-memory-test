@@ -51,13 +51,13 @@ internal static class Report
         {
             if (row == 0)
                 foreach (var v in values)
-                    g.ColumnDefinitions.Add(new() { Width = new GridLength(v == "指标" ? 1.28 : 1, GridUnitType.Star), MinWidth = v == "指标" ? 132 : 108 });
+                    g.ColumnDefinitions.Add(new() { Width = new GridLength(v == "指标" ? 1.25 : 1, GridUnitType.Star), MinWidth = v == "指标" ? 116 : 92 });
             g.RowDefinitions.Add(new() { Height = GridLength.Auto });
             var background = row == 0 ? TableHeadBrush : row % 2 == 1 ? TableOddBrush : TableEvenBrush;
             for (int col = 0; col < values.Length; col++)
             {
                 var cell = values[col].Split('\n');
-                var main = Txt(cell[0], row == 0 ? 13 : highlight ? 15 : 14, row == 0 || highlight && col > 0);
+                var main = Txt(cell[0], row == 0 ? 12 : highlight ? 15 : 14, row == 0 || highlight && col > 0);
                 main.TextAlignment = col == 0 ? TextAlignment.Left : TextAlignment.Right;
                 UIElement child;
                 if (cell.Length == 1)
@@ -76,7 +76,7 @@ internal static class Report
                     }
                     child = body;
                 }
-                var b = new Border { Child = child, Padding = new(9, 4, 9, 5), Background = background };
+                var b = new Border { Child = child, Padding = new(6, 4, 6, 5), Background = background };
                 Grid.SetColumn(b, col);
                 Grid.SetRow(b, row);
                 g.Children.Add(b);

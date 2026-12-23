@@ -24,7 +24,7 @@ internal sealed partial class Workbench : Window
     bool loading = true, active, polling, preparing, downloads, allowClose;
     string? current;
     int tick;
-    readonly ScrollView overview;
+    readonly ScrollViewer overview;
     readonly Grid progressPage;
     readonly ComboBox theme = Combo("跟随系统", "浅色", "深色");
     readonly TextBox log = new()
@@ -34,9 +34,10 @@ internal sealed partial class Workbench : Window
         TextWrapping = TextWrapping.Wrap,
         FontFamily = MonoFont
     };
-    readonly ScrollView logScroll;
+    readonly ScrollViewer logScroll;
     readonly ProgressBar progress = new() { Height = 6, Margin = new(0, 10, 0, 10) };
-    readonly TextBlock phase = Txt("", 19, true);
+    readonly TextBlock phase = Txt("", 19, true), elapsedText = Note();
+    DateTimeOffset? runStartedAt;
 
     public Workbench(Engine engine)
     {
@@ -68,7 +69,8 @@ internal sealed partial class Workbench : Window
             }
         });
         logScroll = Scroll(log);
-        progressPage = Layout(Col(Line(phase, cancel), progress, Txt("运行日志", 16, true)), logScroll);
+        elapsedText.Margin = new(0, 0, 8, 0);
+        progressPage = Layout(Col(Line(phase, elapsedText, cancel), progress, Txt("运行日志", 16, true)), logScroll);
 
         records = Btn(this, "评测记录", async () => { Navigate(0); await History(); });
         var library = Btn(this, "数据集库", Library);
@@ -320,6 +322,8 @@ internal sealed partial class Workbench : Window
         Navigate(0);
         openSequence++;
         current = null;
+        runStartedAt = null;
+        elapsedText.Text = "";
         status.Text = "";
         progress.IsIndeterminate = false;
         progress.Value = 0;
@@ -351,6 +355,8 @@ internal sealed partial class Workbench : Window
             var reply = await engine.Call(rescore ? "rescore" : "runs", body);
             runningExperiment = !rescore && entry.SelectedIndex != 2;
             current = reply.Str("id");
+            runStartedAt = DateTimeOffset.Now;
+            elapsedText.Text = "已耗时 00:00";
             active = true;
             SyncTimerInterval();
             phase.Text = rescore ? "正在重新评分" : "正在准备评测";
@@ -372,6 +378,12 @@ internal sealed partial class Workbench : Window
         current = id;
         if (r.Str("status") == "running")
         {
+            if (runStartedAt == null && DateTimeOffset.TryParse(r.Str("startedAt"), out var st)) runStartedAt = st;
+            if (runStartedAt is { } startAt)
+            {
+                var span = DateTimeOffset.Now - startAt;
+                elapsedText.Text = "已耗时 " + (span.TotalHours >= 1 ? span.ToString(@"hh\:mm\:ss") : span.ToString(@"mm\:ss"));
+            }
             var turn = r["turn"] ?? r;
             int done = turn.Num("done"), total = turn.Num("total");
             if (r["scoring"] is JsonArray score) { done = score[0]!.GetValue<int>(); total = score[1]!.GetValue<int>(); }
@@ -385,13 +397,15 @@ internal sealed partial class Workbench : Window
             {
                 bool follow = logScroll.ScrollableHeight - logScroll.VerticalOffset < 24;
                 log.Text = text;
-                if (follow) logScroll.ScrollTo(0, logScroll.ScrollableHeight, InstantScroll);
+                if (follow) logScroll.ChangeView(null, logScroll.ScrollableHeight, null, disableAnimation: true);
             }
             return;
         }
         bool advance = active && runningExperiment;
         active = false;
         runningExperiment = false;
+        runStartedAt = null;
+        elapsedText.Text = "";
         SyncTimerInterval();
         progress.IsIndeterminate = false;
         progress.Value = 0;

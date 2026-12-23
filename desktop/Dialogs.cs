@@ -139,7 +139,7 @@ internal sealed partial class Workbench
 
     async Task EnvironmentDialog()
     {
-        await Service();
+        await Service(ServiceState is "stopped" or "failed" ? "refresh" : "");
         try
         {
             await ShowDialogWindowAsync(this, "环境与连接", 780, 680, w =>
@@ -148,11 +148,19 @@ internal sealed partial class Workbench
                 var info = Note();
                 var where = CopyText("");
                 var checkInfo = Txt();
-                var use = Btn(w, "切换", async () =>
+                var launchCmd = CopyText(command);
+                var copyCmd = Act("复制命令", () => { });
+                copyCmd.Click += async (_, _) =>
                 {
-                    var items = harness["installations"].Rows("items");
-                    await Service("select", new { id = install.SelectedIndex <= 0 ? "auto" : items[install.SelectedIndex - 1].Str("id") });
-                });
+                    try
+                    {
+                        CopyToClipboard(launchCmd.Text);
+                        copyCmd.Content = "已复制";
+                        await Task.Delay(1500);
+                        copyCmd.Content = "复制命令";
+                    }
+                    catch { }
+                };
                 var refresh = Btn(w, "重新检测", () => Service("refresh"));
                 var check = Btn(w, "检查插件", () => Service("check"));
                 var launch = Btn(w, "启动 DSH", () => Service("start"), true);
@@ -161,6 +169,7 @@ internal sealed partial class Workbench
                 var manual = new PasswordBox { Password = link.Password, MinHeight = 32, PlaceholderText = "留空则自动连接（仅本次生效）" };
                 var runtime = Note("正在检测运行环境…");
                 string signature = "";
+                bool populating = false;
 
                 void PathHint()
                 {
@@ -169,8 +178,19 @@ internal sealed partial class Workbench
                         ? ins.Rows("items").FirstOrDefault(x => x.Str("id") == ins.Str("selectedId"))
                         : ins.Rows("items").ElementAtOrDefault(install.SelectedIndex - 1);
                     where.Text = chosen.Str("path", ins.Str("missing", "未发现可用安装。"));
+                    var patchPath = Path.Combine(Engine.Root, "evaluation", "replay-web.patch.json");
+                    launchCmd.Text = Engine.FormatInstallCommand(chosen, patchPath);
                 }
-                install.SelectionChanged += (_, _) => PathHint();
+                install.SelectionChanged += async (_, _) =>
+                {
+                    if (populating) return;
+                    PathHint();
+                    bool idle = ServiceState is "failed" or "stopped";
+                    if (!idle || active || preparing) return;
+                    var items = harness["installations"].Rows("items");
+                    var id = install.SelectedIndex <= 0 ? "auto" : items.ElementAtOrDefault(install.SelectedIndex - 1)?.Str("id") ?? "auto";
+                    await Safe(w, () => Service("select", new { id }));
+                };
 
                 void Sync()
                 {
@@ -180,13 +200,18 @@ internal sealed partial class Workbench
                     if (signature != key)
                     {
                         signature = key;
-                        install.Options(new[] { "自动选择" }.Concat(items.Select(i => i.Str("source") + "  " + i.Str("version") + "  " + i.Str("path"))),
-                            Array.FindIndex(items, i => i.Str("id") == ins.Str("choice")) + 1);
+                        populating = true;
+                        try
+                        {
+                            install.Options(new[] { "自动选择" }.Concat(items.Select(i => i.Str("source") + "  " + i.Str("version") + (i.Str("kind") == "npx" ? "" : "  " + i.Str("path")))),
+                                Array.FindIndex(items, i => i.Str("id") == ins.Str("choice")) + 1);
+                        }
+                        finally { populating = false; }
                     }
                     PathHint();
                     bool idle = ServiceState is "failed" or "stopped";
-                    use.IsEnabled = install.IsEnabled = refresh.IsEnabled = idle && !active && !preparing;
-                    check.IsEnabled = launch.IsEnabled = use.IsEnabled && ins?["selectedId"] != null;
+                    install.IsEnabled = refresh.IsEnabled = idle && !active && !preparing;
+                    check.IsEnabled = launch.IsEnabled = install.IsEnabled && ins?["selectedId"] != null;
                     browse.IsEnabled = open.IsEnabled;
                     halt.IsEnabled = stop.IsEnabled;
                     info.Text = service.Text + "  " + harness.Str("error");
@@ -197,10 +222,10 @@ internal sealed partial class Workbench
                 var apply = Act("保存", () => { link.Password = manual.Password.Trim(); w.Close(); }, true);
                 apply.IsEnabled = !active && !preparing;
                 var panel = Col(
-                    Txt("本机 DeepSeek Harness", 21, true), runtime, Field("已安装版本", install), where,
-                    Row(use, refresh, check), checkInfo, Card(Col(info, Row(launch, browse, halt))),
+                    Txt("本机 DeepSeek Harness", 21, true), runtime, Field("运行版本", install), where,
+                    Row(refresh, check), checkInfo, Card(Col(info, Row(launch, browse, halt))),
                     Txt("手动连接", 16, true),
-                    manual, Note("手动启动命令"), CopyText(command));
+                    manual, Line(Note("手动启动命令"), copyCmd), launchCmd);
                 var root = Layout(null, Scroll(panel), Line(Note("模型与插件状态由 Harness 统一管理"), apply));
                 root.Loaded += async (_, _) =>
                 {
@@ -461,7 +486,7 @@ internal sealed partial class Workbench
                 {
                     double offset = savedOffset.Value;
                     w.DispatcherQueue.TryEnqueue(() =>
-                        scroller.ScrollTo(0, Math.Min(offset, scroller.ScrollableHeight), InstantScroll));
+                        scroller.ChangeView(null, Math.Min(offset, scroller.ScrollableHeight), null, disableAnimation: true));
                 }
                 count.Text = allEmpty ? "" : matches == histories.Length ? $"共 {matches} 条" : $"匹配 {matches} / {histories.Length} 条";
                 scroller.Visible(matches > 0);

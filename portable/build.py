@@ -40,6 +40,7 @@ def install(work):
     subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File",
                     ROOT / "portable/icon.ps1", work], check=True)
     publish = work / "publish"
+    shutil.rmtree(ROOT / "desktop/obj", ignore_errors=True)
     subprocess.run(["dotnet", "publish", ROOT / "desktop/DSH-Memory.csproj", "-c", "Release",
                     "-r", "win-x64", "--self-contained", "true", "-o", publish,
                     "-p:UseSharedCompilation=false", "-p:DshSingleFile=true", "-p:DshIcon=" + str(work / "app.ico")], cwd=ROOT, check=True)

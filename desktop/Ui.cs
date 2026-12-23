@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Animation;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Graphics;
 using Windows.Storage.Pickers;
@@ -74,10 +75,10 @@ internal static class Ui
     [DllImport("user32.dll")] static extern bool EnableWindow(nint hWnd, bool bEnable);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint hWnd);
     [DllImport("user32.dll")] static extern bool SetWindowPos(nint hWnd, nint after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool DestroyIcon(nint hIcon);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint ExtractIconExW(string lpszFile, int nIconIndex, nint[]? phiconLarge, nint[]? phiconSmall, uint nIcons);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern nint SetWindowLongPtr(nint hWnd, int nIndex, nint dwNewLong);
-    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out uint pvParam, uint fWinIni);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int val, int size);
-    const uint SPI_GETWHEELSCROLLLINES = 0x0068;
     const uint SWP_FRAMECHANGED_ONLY = 0x0001 | 0x0002 | 0x0004 | 0x0020; // NOSIZE | NOMOVE | NOZORDER | FRAMECHANGED
     const int GWLP_HWNDPARENT = -8;
     const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
@@ -90,14 +91,35 @@ internal static class Ui
     public static string ThemeMode => themeMode;
     public static bool IsDark => dark;
 
-    public static readonly ScrollingScrollOptions InstantScroll = new(ScrollingAnimationMode.Disabled, ScrollingSnapPointsMode.Ignore);
-    public static readonly ScrollingScrollOptions SmoothScroll = new(ScrollingAnimationMode.Enabled, ScrollingSnapPointsMode.Ignore);
-    static SolidColorBrush? transparentBrush, accentMarkerBrush;
-    static SolidColorBrush TransparentBrush => transparentBrush ??= new(Colors.Transparent);
+    static SolidColorBrush? accentMarkerBrush;
     static FontFamily? iconFont, monoFont;
     public static FontFamily IconFont => iconFont ??= new("Segoe Fluent Icons, Segoe MDL2 Assets");
     public static FontFamily MonoFont => monoFont ??= new("Cascadia Mono, Consolas, Microsoft YaHei UI");
     public static SolidColorBrush AccentMarkerBrush => accentMarkerBrush ??= new(Color.FromArgb(255, 0, 120, 212));
+
+    public static void CopyToClipboard(string text)
+    {
+        var pkg = new DataPackage();
+        pkg.SetText(text);
+        Clipboard.SetContent(pkg);
+    }
+
+    static void ApplyAppIcon(Window w, AppWindow appWin)
+    {
+        try
+        {
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe)) return;
+            var small = new nint[1];
+            if (ExtractIconExW(exe, 0, null, small, 1) > 0 && small[0] != 0)
+            {
+                var hIcon = small[0];
+                appWin.SetIcon(Win32Interop.GetIconIdFromIcon(hIcon));
+                w.Closed += (_, _) => DestroyIcon(hIcon);
+            }
+        }
+        catch { }
+    }
 
     static bool ReadSystemDark()
     {
@@ -208,6 +230,7 @@ internal static class Ui
 
         openWindows.Add(w);
         w.Closed += (_, _) => openWindows.Remove(w);
+        ApplyAppIcon(w, appWin);
         SyncTitleBar(w);
     }
 
@@ -458,85 +481,18 @@ internal static class Ui
         return s;
     }
 
-    internal static double WheelNotch(uint lines, double viewportHeight, bool fractional)
+    public static ScrollViewer Scroll(UIElement content, bool horizontal = false) => new()
     {
-        if (lines == 0) return 0;
-        if (fractional) return Math.Min(lines * 40.0, 120.0);
-        if (lines == 0xFFFFFFFF) return Math.Max(160, viewportHeight * 0.85);
-        return Math.Min(lines * 52.0, Math.Max(156.0, viewportHeight * 0.48));
-    }
+        Content = content,
+        VerticalScrollMode = horizontal ? ScrollMode.Disabled : ScrollMode.Auto,
+        VerticalScrollBarVisibility = horizontal ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto,
+        HorizontalScrollMode = horizontal ? ScrollMode.Auto : ScrollMode.Disabled,
+        HorizontalScrollBarVisibility = horizontal ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled,
+        IsVerticalScrollChainingEnabled = true,
+        IsHorizontalScrollChainingEnabled = true
+    };
 
-    public static ScrollView Scroll(UIElement content, bool horizontal = false)
-    {
-        var host = new Grid { Background = TransparentBrush };
-        host.Children.Add(content);
-        var sv = new ScrollView
-        {
-            Content = host,
-            IgnoredInputKinds = ScrollingInputKinds.MouseWheel,
-            VerticalScrollMode = horizontal ? ScrollingScrollMode.Disabled : ScrollingScrollMode.Enabled,
-            VerticalScrollBarVisibility = horizontal ? ScrollingScrollBarVisibility.Hidden : ScrollingScrollBarVisibility.Auto,
-            HorizontalScrollMode = horizontal ? ScrollingScrollMode.Enabled : ScrollingScrollMode.Disabled,
-            HorizontalScrollBarVisibility = horizontal ? ScrollingScrollBarVisibility.Auto : ScrollingScrollBarVisibility.Hidden
-        };
-        if (horizontal)
-        {
-            void OnHorizontalWheel(object sender, PointerRoutedEventArgs e)
-            {
-                if (sv.ScrollableWidth <= 0) return;
-                var props = e.GetCurrentPoint(sv).Properties;
-                if (!props.IsHorizontalMouseWheel || props.MouseWheelDelta == 0) return;
-                double next = Math.Clamp(sv.HorizontalOffset + props.MouseWheelDelta / 120.0 * 96.0, 0, sv.ScrollableWidth);
-                sv.ScrollTo(next, sv.VerticalOffset, SmoothScroll);
-                e.Handled = true;
-            }
-            sv.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnHorizontalWheel), true);
-            return sv;
-        }
-        double wheelTarget = double.NaN;
-        long lastWheelTicks = 0;
-        int lastSign = 0;
-        sv.ScrollCompleted += (_, _) => wheelTarget = double.NaN;
-        sv.PointerPressed += (_, _) => wheelTarget = double.NaN;
-        void OnWheel(object sender, PointerRoutedEventArgs e)
-        {
-            if (sv.ScrollableHeight <= 0) return;
-            for (var cur = e.OriginalSource as DependencyObject; cur != null && !ReferenceEquals(cur, sv); cur = VisualTreeHelper.GetParent(cur))
-            {
-                if (cur is ComboBox { IsDropDownOpen: true }) return;
-                if (cur is ScrollView inner && !ReferenceEquals(inner, sv) && inner.ScrollableHeight > 0) return;
-            }
-            var props = e.GetCurrentPoint(sv).Properties;
-            int delta = props.MouseWheelDelta;
-            if (props.IsHorizontalMouseWheel || delta == 0) return;
-            if ((sv.VerticalOffset <= 0.5 && delta > 0) || (sv.VerticalOffset >= sv.ScrollableHeight - 0.5 && delta < 0))
-            {
-                wheelTarget = double.NaN;
-                return;
-            }
-            uint lines = SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, out var sysLines, 0) ? sysLines : 3u;
-            double notch = WheelNotch(lines, sv.ViewportHeight, delta % 120 != 0);
-            if (notch == 0) { wheelTarget = double.NaN; return; }
-            double step = -delta / 120.0 * notch;
-            int sign = Math.Sign(step);
-            long now = Stopwatch.GetTimestamp();
-            bool continuing = !double.IsNaN(wheelTarget)
-                && lastSign == sign
-                && lastWheelTicks != 0
-                && Stopwatch.GetElapsedTime(lastWheelTicks, now).TotalMilliseconds < 320;
-            double baseOffset = continuing ? wheelTarget : sv.VerticalOffset;
-            double next = Math.Clamp(baseOffset + step, 0, sv.ScrollableHeight);
-            wheelTarget = next;
-            lastWheelTicks = now;
-            lastSign = sign;
-            sv.ScrollTo(sv.HorizontalOffset, next, SmoothScroll);
-            e.Handled = true;
-        }
-        sv.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
-        return sv;
-    }
-
-    public static void ResetScroll(this ScrollView sv) => sv.ScrollTo(0, 0, InstantScroll);
+    public static void ResetScroll(this ScrollViewer sv) => sv.ChangeView(0, 0, null, disableAnimation: true);
 
     public static Border Card(UIElement body, double pad = 16) => new()
     {

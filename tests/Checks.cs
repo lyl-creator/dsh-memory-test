@@ -62,12 +62,12 @@ internal static class Checks
                     await Paper(item.Str("id"), n, item.Flag("switchReplay") ? "recorded" : null);
             }
         }
-        Check(Ui.WheelNotch(0, 600, false) == 0, "wheel 0");
-        Check(Ui.WheelNotch(3, 300, false) == 156, "wheel 3 lines default");
-        Check(Ui.WheelNotch(3, 800, false) == 156, "wheel 3 lines tall");
-        Check(Ui.WheelNotch(0xFFFFFFFF, 600, false) >= 160, "wheel page scroll");
-        Check(Ui.WheelNotch(3, 600, true) == 120, "wheel fractional");
-        Check(Ui.WheelNotch(2, 600, true) == 80, "wheel fractional 2");
+        Check(Engine.FormatInstallCommand(new JsonObject { ["kind"] = "npx" }, "p.json").StartsWith("npx -y @deepseek-ai/dsh web"), "npx format command");
+        Check(Engine.FormatInstallCommand(new JsonObject { ["kind"] = "bin" }, "p.json").StartsWith("dsh web"), "bin format command");
+        var discovered = engine.Discover();
+        Check(discovered["items"] is JsonArray, "discover items array");
+        if (discovered.Rows("items").Any(x => x.Str("id") == "npx-latest"))
+            Check(discovered.Rows("items").First(x => x.Str("id") == "npx-latest").Str("kind") == "npx", "npx kind tag");
 
         // Failure attribution & probe diagnostics
         JsonObject WrongCase(JsonObject? probe) => new()

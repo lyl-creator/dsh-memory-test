@@ -1,6 +1,6 @@
 # DSH 记忆评测 · Windows 项目交接
 
-本文记录 `v2.0.0` WinUI 3 单文件桌面版架构、维护入口与验证流程。
+本文记录 `v2.1.0` WinUI 3 单文件桌面版架构、维护入口与验证流程。
 
 ## 1. 当前架构与交付状态
 
@@ -22,10 +22,10 @@ WinUI 3 桌面窗口（DirectComposition 高刷滚动 · Mica 背景 · Navigati
 
 | 入口 | 职责 |
 |---|---|
-| `desktop/App.xaml(.cs)`、`GlobalUsings.cs`、`Ui.cs` | 应用入口、主题切换、DWM 标题栏同步、原生 `ScrollView`（`IgnoredInputKinds = MouseWheel` + Windows 11 设置风格滚轮步距）、对话框与通用控件。 |
+| `desktop/App.xaml(.cs)`、`GlobalUsings.cs`、`Ui.cs` | 应用入口、主题切换、DWM 标题栏同步、原生 `ScrollViewer`（Windows 11 DirectManipulation 滚轮与触控板手感）、自定义窗口标题栏图标、对话框与通用控件。 |
 | `desktop/Workbench.cs`、`Navigation.cs`、`Settings.cs` | 主窗口布局、`NavigationView` 覆盖式侧边栏、偏好设置、评测配置表单、自适应轮询。 |
-| `desktop/Dialogs.cs`、`Experiments.cs`、`Storage.cs`、`Updates.cs` | 数据集库、环境与连接、虚拟化评测记录（`ItemsRepeater`）、对照实验、占用统计与清理、GitHub Releases 更新检查。 |
-| `desktop/Results.cs`、`Report.cs`、`Export.cs`、`Pdf.cs` | 结果页（`SelectorBar` 懒加载标签、向量衰减曲线、虚拟化逐题判定）、研究观测表格、UTF-8 BOM CSV/Markdown 与 SkiaSharp PDF 导出。 |
+| `desktop/Dialogs.cs`、`Experiments.cs`、`Storage.cs`、`Updates.cs` | 数据集库、环境与连接（桌面版实时版本探测与 npx 切换、一键复制命令）、虚拟化评测记录（`ItemsRepeater`）、对照实验、占用统计与清理、GitHub Releases 更新检查。 |
+| `desktop/Results.cs`、`Report.cs`、`Export.cs`、`Pdf.cs` | 结果页（`SelectorBar` 懒加载标签、向量衰减曲线、错题与待复核一键直达、虚拟化逐题判定）、研究观测表格、UTF-8 BOM CSV/Markdown 与 SkiaSharp PDF 导出。 |
 | `desktop/Engine.cs`、`WindowsJob.cs` | 根目录解析（兼容单文件自解压路径）、进程内路由、Python 调用、子进程生命周期管理。 |
 | `desktop/Core/*.cs` | 本机 Harness 探测与托管、固定试卷、距离/延时方案、回放执行、规则与语义评分、遥测聚合（粗排/重排、生命周期、增量压缩、错误归因）、对照统计与缓存。 |
 | `evaluation/` | 数据集目录、转换脚本、人工复核题库、本机 Harness Web 协议客户端与回放桥 `replay-web.mjs`。 |

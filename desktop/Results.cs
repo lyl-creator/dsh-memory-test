@@ -46,13 +46,31 @@ internal sealed partial class Workbench
         heading.TextTrimming = TextTrimming.CharacterEllipsis;
         var actions = Col(detail, Row(compare, rescore, save, exportData, Act("打开目录", () => Launch(runData.Str("output")))));
         var toggle = Act("详情与导出", () => actions.Visible(!actions.Visibility.Equals(Visibility.Visible)));
-        var top = Col(Line(heading, toggle, back), actions, Note(Counts(s) + archived));
-        var warning = d.Str("warning") + (runData.Str("status") == "failed" ? "    评测未完整结束。" : "");
-        if (warning != "") top.Children.Add(Txt(warning, 14, true));
-
         var bar = new SelectorBar { Margin = new(0, 6, 0, 4) };
         var tabHost = new Grid();
         var tabViews = new List<(SelectorBarItem Item, UIElement View, Action? OnShow)>();
+        var gsSummary = s.Rows("groups");
+        int reviewCount = gsSummary.Sum(g => g.Num("reviewQuestions"));
+        int judgedCount = gsSummary.Sum(g => g.Num("judgedQuestions", g.Num("valid") - g.Num("reviewQuestions")));
+        int wrongCount = gsSummary.All(g => g["correctQuestions"] != null) ? Math.Max(0, judgedCount - gsSummary.Sum(g => g.Num("correctQuestions"))) : 0;
+
+        Action<int>? jumpJudgements = null;
+        var summaryRow = Row(Note(Counts(s) + archived));
+        if (wrongCount > 0)
+        {
+            var wrongBtn = Act($"查看错题 ({wrongCount})", () => jumpJudgements?.Invoke(2));
+            wrongBtn.Padding = new(8, 2, 8, 2); wrongBtn.MinHeight = 26; wrongBtn.FontSize = 12;
+            summaryRow.Children.Add(wrongBtn);
+        }
+        if (reviewCount > 0)
+        {
+            var reviewBtn = Act($"查看待复核 ({reviewCount})", () => jumpJudgements?.Invoke(6));
+            reviewBtn.Padding = new(8, 2, 8, 2); reviewBtn.MinHeight = 26; reviewBtn.FontSize = 12;
+            summaryRow.Children.Add(reviewBtn);
+        }
+        var top = Col(Line(heading, toggle, back), actions, summaryRow);
+        var warning = d.Str("warning") + (runData.Str("status") == "failed" ? "    评测未完整结束。" : "");
+        if (warning != "") top.Children.Add(Txt(warning, 14, true));
 
         void AddTab(string title, UIElement content, Action? onShow = null)
         {
@@ -100,7 +118,7 @@ internal sealed partial class Workbench
                 "\n试卷  " + s["paper"].Str("id", "—") + "\n" + runData.Str("output"))));
         AddTab("概览", Scroll(main));
 
-        var pane = Judgements(id, s, out var loadJudgements);
+        var pane = Judgements(id, s, out var loadJudgements, out var filterDecision);
         bool judgementsLoaded = false;
         AddTab("逐题判定", pane, () =>
         {
@@ -108,6 +126,12 @@ internal sealed partial class Workbench
             judgementsLoaded = true;
             _ = Safe(this, loadJudgements);
         });
+        jumpJudgements = decisionIndex =>
+        {
+            judgementsLoaded = true;
+            bar.SelectedItem = tabViews[1].Item;
+            filterDecision(decisionIndex);
+        };
 
         int view = 0;
         foreach (var title in new[] { "回答质量", "延迟与用量", "召回与索引" })
@@ -348,7 +372,7 @@ internal sealed partial class Workbench
         }
     }
 
-    UIElement Judgements(string id, JsonNode s, out Func<Task> first)
+    UIElement Judgements(string id, JsonNode s, out Func<Task> first, out Action<int> filterDecision)
     {
         var decisions = new[] { "", "correct", "wrong", "incorrect", "stale", "refused", "review", "unavailable" };
         var decision = Combo("全部判定", "正确", "全部错题", "一般错误", "过期值误用", "拒答", "待复核", "无有效回答");
@@ -408,6 +432,11 @@ internal sealed partial class Workbench
         }
 
         first = () => Load(0);
+        filterDecision = idx =>
+        {
+            if (decision.SelectedIndex == idx) _ = Safe(this, () => Load(0));
+            else decision.SelectedIndex = idx;
+        };
         decision.SelectionChanged += async (_, _) => await Safe(this, () => Load(0));
         variant.SelectionChanged += async (_, _) => await Safe(this, () => Load(0));
         return Layout(Row(decision, variant), body, Line(label, prev, next));
