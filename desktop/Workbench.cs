@@ -13,6 +13,12 @@ internal sealed partial class Workbench : Window
         VerticalContentAlignment = VerticalAlignment.Stretch
     };
     bool runningExperiment;
+    static SolidColorBrush? dotReadyBrush, dotWarnBrush, dotFailBrush, dotIdleBrush;
+    static SolidColorBrush DotReadyBrush => dotReadyBrush ??= new(Windows.UI.Color.FromArgb(255, 16, 163, 74));
+    static SolidColorBrush DotWarnBrush => dotWarnBrush ??= new(Windows.UI.Color.FromArgb(255, 217, 119, 6));
+    static SolidColorBrush DotFailBrush => dotFailBrush ??= new(Windows.UI.Color.FromArgb(255, 220, 62, 66));
+    static SolidColorBrush DotIdleBrush => dotIdleBrush ??= new(Windows.UI.Color.FromArgb(255, 138, 138, 138));
+    readonly TextBlock serviceDot = new() { Text = "●", FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 5, 0) };
     readonly TextBlock service = Note("检测中…"), status = Note(), readyTitle = Txt("", 26, true),
         summaryLine = Note(), planInfo = Txt(), dataInfo = Txt(), connInfo = Txt(), groupInfo = Txt();
     readonly StackPanel recent = Col(), config = Col();
@@ -21,7 +27,8 @@ internal sealed partial class Workbench : Window
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     JsonObject harness = new();
     JsonObject[] catalog = [], histories = [];
-    bool loading = true, active, polling, preparing, downloads, allowClose;
+    bool loading = true, active, polling, preparing, downloads, allowClose, confirmingClose;
+    TextBlock? settingsConnNote;
     string? current;
     int tick;
     readonly ScrollViewer overview;
@@ -88,7 +95,10 @@ internal sealed partial class Workbench : Window
         grid.RowDefinitions.Add(settingsRow);
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        var connection = Line(service, start, open, stop);
+        var serviceStatus = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        serviceStatus.Children.Add(serviceDot);
+        serviceStatus.Children.Add(service);
+        var connection = Line(serviceStatus, start, open, stop);
         connection.Margin = new(0, 0, 0, 4);
         var footerContent = new StackPanel();
         footerContent.Children.Add(connection);
@@ -106,14 +116,17 @@ internal sealed partial class Workbench : Window
         var form = Layout(null, settingsScroll, footer);
         Button toggle = null!;
         toggle = Act("收起配置", () => Expand(!expanded));
-        var left = new Border { Child = Layout(Line(title, toggle), form) };
+        var leftHeader = Line(title, toggle);
+        leftHeader.MinHeight = 36;
+        leftHeader.Margin = new(0, 0, 0, 6);
+        var left = new Border { Child = Layout(leftHeader, form) };
         var resultPane = new Border { Child = workspace, Style = AppStyle("LayerBorderStyle") };
+        var rightBar = new Border { Child = Line(new Border(), library, records) };
+        var right = Layout(rightBar, resultPane);
 
         grid.Children.Add(left);
-        grid.Children.Add(resultPane);
-        Grid.SetRow(resultPane, 1);
-        Grid.SetColumn(resultPane, 1);
-        Grid.SetRowSpan(left, 2);
+        grid.Children.Add(right);
+        Grid.SetColumn(right, 1);
 
         void Expand(bool value)
         {
@@ -130,11 +143,18 @@ internal sealed partial class Workbench : Window
         {
             compact = narrow;
             settingsColumn.Width = new GridLength(narrow ? 0 : 394);
+            Grid.SetRow(left, 0);
             Grid.SetRowSpan(left, narrow ? 1 : 2);
+            Grid.SetColumn(left, 0);
             Grid.SetColumnSpan(left, narrow ? 2 : 1);
-            left.Padding = narrow ? new(14, 0, 14, 8) : new(16, 0, 12, 14);
-            resultPane.Margin = narrow ? new(14, 0, 14, 12) : new(2, 2, 14, 14);
-            resultPane.Padding = narrow ? new(12, 6, 10, 8) : new(18, 12, 16, 12);
+            Grid.SetRow(right, narrow ? 1 : 0);
+            Grid.SetRowSpan(right, narrow ? 1 : 2);
+            Grid.SetColumn(right, narrow ? 0 : 1);
+            Grid.SetColumnSpan(right, narrow ? 2 : 1);
+            left.Padding = narrow ? new(14, 8, 14, 6) : new(16, 10, 12, 14);
+            rightBar.Padding = narrow ? new(14, 2, 14, 6) : new(2, 10, 14, 6);
+            resultPane.Margin = narrow ? new(14, 0, 14, 12) : new(2, 0, 14, 14);
+            resultPane.Padding = narrow ? new(12, 6, 4, 8) : new(18, 12, 6, 12);
             Expand(expanded);
         }
         LayoutPanes(false);
@@ -146,14 +166,10 @@ internal sealed partial class Workbench : Window
         showConfiguration = Expand;
         revealSettings = () => { Navigate(0); Expand(true); settingsScroll.ResetScroll(); };
 
-        var heading = Txt("评测工作台", 17, true);
-        heading.Margin = new(16, 4, 0, 4);
-        var bar = new Border { Child = Line(heading, library, records), Padding = new(0, 8, 18, 6) };
-
         var root = new Border
         {
             RequestedTheme = CurrentElementTheme(),
-            Child = BuildNavigation(bar, grid)
+            Child = BuildNavigation(grid)
         };
         Content = root;
 
@@ -209,7 +225,7 @@ internal sealed partial class Workbench : Window
             await Task.WhenAll(RefreshRecords(), Service());
         });
 
-        AppWindow.Closing += async (_, e) =>
+        AppWindow.Closing += (_, e) =>
         {
             if (allowClose || !(active || downloads || preparing))
             {
@@ -217,12 +233,33 @@ internal sealed partial class Workbench : Window
                 return;
             }
             e.Cancel = true;
-            if (await ConfirmAsync(this, "任务正在执行，关闭将中断当前任务，确定退出？"))
+            if (confirmingClose) return;
+            confirmingClose = true;
+            bool isRunningTest = active;
+            DispatcherQueue.TryEnqueue(async () =>
             {
-                allowClose = true;
-                timer.Stop();
-                Close();
-            }
+                try
+                {
+                    string title = isRunningTest ? "评测正在进行" : "任务正在进行";
+                    string msg = isRunningTest
+                        ? "当前评测尚未结束，关闭窗口将终止本次测试（未完成的会话将被保留）。确定要退出吗？"
+                        : "当前仍有准备或下载任务正在执行，关闭窗口将中断任务。确定要退出吗？";
+                    string primary = isRunningTest ? "终止并退出" : "中断并退出";
+                    string close = isRunningTest ? "继续评测" : "取消";
+                    if (await ConfirmAsync(this, msg, title, primary, close))
+                    {
+                        if (active && current != null)
+                        {
+                            try { await engine.Call("runs/" + current + "/cancel", new { }); }
+                            catch { }
+                        }
+                        allowClose = true;
+                        timer.Stop();
+                        Close();
+                    }
+                }
+                finally { confirmingClose = false; }
+            });
         };
     }
 
@@ -282,11 +319,19 @@ internal sealed partial class Workbench : Window
             _ => "未启动"
         };
         service.Text = state;
+        serviceDot.Foreground = ServiceState switch
+        {
+            "ready" => DotReadyBrush,
+            "starting" or "checking" or "stopping" => DotWarnBrush,
+            "failed" => DotFailBrush,
+            _ => DotIdleBrush
+        };
         var installs = r["installations"];
         var selected = installs.Rows("items").FirstOrDefault(x => x.Str("id") == installs.Str("selectedId"));
         string detail = selected != null ? selected.Str("source") + " " + selected.Str("version") : installs.Str("missing", "未检测到安装");
         var msg = r.Str("error");
         connInfo.Text = link.Password.Length > 0 ? "已设手动地址（运行时验证）" : $"{detail}  ·  {state}  {msg}";
+        if (settingsConnNote != null) settingsConnNote.Text = connInfo.Text;
         ToolTipService.SetToolTip(service, connInfo.Text);
         if (msg != "" && action != "") status.Text = msg;
         Locked();

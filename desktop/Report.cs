@@ -45,7 +45,7 @@ internal static class Report
 
     public static FrameworkElement Table(IEnumerable<string[]> rows, bool highlight = false)
     {
-        var g = new Grid { Margin = new(0, 4, 0, 6) };
+        var g = new Grid { Margin = new(0, 0, 0, 8) };
         int row = 0;
         foreach (var values in rows)
         {
@@ -76,14 +76,21 @@ internal static class Report
                     }
                     child = body;
                 }
-                var b = new Border { Child = child, Padding = new(6, 4, 6, 5), Background = background };
+                var b = new Border { Child = child, Padding = new(10, 6, 10, 6), Background = background };
                 Grid.SetColumn(b, col);
                 Grid.SetRow(b, row);
                 g.Children.Add(b);
             }
             row++;
         }
-        return Scroll(g, horizontal: true);
+        return new Border
+        {
+            Child = Scroll(g, horizontal: true),
+            CornerRadius = new(6),
+            BorderThickness = new(1),
+            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            Margin = new(0, 4, 0, 6)
+        };
     }
 
     public static string Verdict(JsonNode q) => q.Str("decision") switch

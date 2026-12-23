@@ -100,16 +100,10 @@ internal sealed partial class Workbench
             }
             finally { preparing = false; Locked(); }
         });
-        static Border Item(string name, TextBlock detail, Button button, bool first = false) => new()
-        {
-            Child = Line(Col(Txt(name), detail), button),
-            Padding = new(0, 7, 0, 4),
-            Style = first ? null : AppStyle("DividerTopBorderStyle")
-        };
-        var panel = Card(Col(
-            Item("数据集缓存", datasets, Delete("管理…", Library), true),
-            Item("评测记录", runs, Delete("管理…", History)),
-            Item("试卷缓存", cache, clean)));
+        var panel = SettingsGroup(
+            SettingsRow("\uE8F1", "数据集缓存", datasets, Delete("管理…", Library), first: true),
+            SettingsRow("\uE81C", "评测记录", runs, Delete("管理…", History)),
+            SettingsRow("\uE74D", "试卷缓存", cache, clean));
 
         CancellationTokenSource? scan = null;
         async Task Refresh()

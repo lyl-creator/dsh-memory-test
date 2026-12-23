@@ -64,6 +64,10 @@ internal static class Checks
         }
         Check(Engine.FormatInstallCommand(new JsonObject { ["kind"] = "npx" }, "p.json").StartsWith("npx -y @deepseek-ai/dsh web"), "npx format command");
         Check(Engine.FormatInstallCommand(new JsonObject { ["kind"] = "bin" }, "p.json").StartsWith("dsh web"), "bin format command");
+        Check(Workbench.CustomThresholdTokens("48") == 49152, "custom threshold 48");
+        Check(Workbench.CustomThresholdTokens("64K") == 65536, "custom threshold 64K");
+        Check(!Workbench.TryParseThresholdK("0", out _), "custom threshold 0 rejected");
+        Check(!Workbench.TryParseThresholdK("abc", out _), "custom threshold non-numeric rejected");
         var discovered = engine.Discover();
         Check(discovered["items"] is JsonArray, "discover items array");
         if (discovered.Rows("items").Any(x => x.Str("id") == "npx-latest"))
@@ -180,7 +184,7 @@ internal static class Checks
             var exportDisplay = new JsonObject
             {
                 ["title"] = "导出测试, \"引用\"",
-                ["replay"] = "原角色回放",
+                ["replay"] = "离线历史注入",
                 ["labels"] = new JsonArray("插件开启（DSH）"),
                 ["comparisons"] = new JsonArray(),
                 ["views"] = new JsonObject { ["cost"] = new JsonArray(), ["quality"] = new JsonArray(), ["review"] = new JsonArray(), ["plugin"] = new JsonArray() }

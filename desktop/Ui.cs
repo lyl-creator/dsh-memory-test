@@ -74,6 +74,10 @@ internal static class Ui
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("user32.dll")] static extern bool EnableWindow(nint hWnd, bool bEnable);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint hWnd);
+    [DllImport("user32.dll")] static extern nint LoadCursorW(nint hInstance, int lpCursorName);
+    [DllImport("user32.dll")] static extern nint SetCursor(nint hCursor);
+    const int IDC_ARROW = 32512;
+    internal static void ResetArrowCursor() => SetCursor(LoadCursorW(0, IDC_ARROW));
     [DllImport("user32.dll")] static extern bool SetWindowPos(nint hWnd, nint after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern bool DestroyIcon(nint hIcon);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint ExtractIconExW(string lpszFile, int nIconIndex, nint[]? phiconLarge, nint[]? phiconSmall, uint nIcons);
@@ -275,7 +279,8 @@ internal static class Ui
 
     static FrameworkElement DialogAnchor(Window w) => w.Content as FrameworkElement ?? throw new InvalidOperationException("Window has no content.");
 
-    public static async Task<bool> ConfirmAsync(Window owner, string message, string title = "DSH 记忆评测")
+    public static async Task<bool> ConfirmAsync(Window owner, string message, string title = "DSH 记忆评测",
+        string primaryText = "确定", string closeText = "取消")
     {
         await dialogGate.WaitAsync();
         openContentDialogs++;
@@ -286,8 +291,8 @@ internal static class Ui
             {
                 Title = title,
                 Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, MaxWidth = 460 },
-                PrimaryButtonText = "确定",
-                CloseButtonText = "取消",
+                PrimaryButtonText = primaryText,
+                CloseButtonText = closeText,
                 DefaultButton = ContentDialogButton.Close,
                 RequestedTheme = CurrentElementTheme(),
                 XamlRoot = anchor.XamlRoot
@@ -399,11 +404,86 @@ internal static class Ui
         Padding = new(0, 3, 0, 3)
     };
 
+    internal sealed class DshComboBox : ComboBox
+    {
+        static Microsoft.UI.Input.InputSystemCursor? arrowCursor;
+        static Microsoft.UI.Input.InputSystemCursor ArrowCursor =>
+            arrowCursor ??= Microsoft.UI.Input.InputSystemCursor.Create(Microsoft.UI.Input.InputSystemCursorShape.Arrow);
+        Popup? trackedPopup;
+
+        public DshComboBox()
+        {
+            ProtectedCursor = ArrowCursor;
+            DropDownOpened += (_, _) => EnforceArrow();
+            DropDownClosed += (_, _) => EnforceArrow();
+            PointerEntered += (_, _) => EnforceArrow();
+        }
+
+        void EnforceArrow()
+        {
+            ProtectedCursor = ArrowCursor;
+            ResetArrowCursor();
+            DispatcherQueue?.TryEnqueue(ResetArrowCursor);
+        }
+
+        static Popup? FindPopup(DependencyObject root)
+        {
+            int count = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i);
+                if (child is Popup p) return p;
+                var nested = FindPopup(child);
+                if (nested != null) return nested;
+            }
+            return null;
+        }
+
+        protected override void OnApplyTemplate()
+        {
+            base.OnApplyTemplate();
+            if (trackedPopup != null)
+            {
+                trackedPopup.Opened -= OnPopupState;
+                trackedPopup.Closed -= OnPopupState;
+            }
+            trackedPopup = GetTemplateChild("Popup") as Popup ?? FindPopup(this);
+            if (trackedPopup != null)
+            {
+                // Keep dropdown inside the app window root to avoid WinUI 3 #8829 windowed-popup resize-cursor glitches.
+                trackedPopup.ShouldConstrainToRootBounds = true;
+                trackedPopup.Opened += OnPopupState;
+                trackedPopup.Closed += OnPopupState;
+            }
+        }
+
+        void OnPopupState(object? sender, object e) => EnforceArrow();
+    }
+
     public static ComboBox Combo(params string[] options)
     {
-        var c = new ComboBox { MinHeight = 32, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var c = new DshComboBox { MinHeight = 32, HorizontalAlignment = HorizontalAlignment.Stretch };
         c.Options(options);
         return c;
+    }
+
+    public static ComboBox ComboTips(params (string Label, string Tip)[] options)
+    {
+        var c = new DshComboBox { MinHeight = 32, HorizontalAlignment = HorizontalAlignment.Stretch };
+        c.OptionsWithTips(options);
+        return c;
+    }
+
+    public static void OptionsWithTips(this ComboBox c, IEnumerable<(string Label, string Tip)> choices, int index = 0)
+    {
+        c.Items.Clear();
+        foreach (var (label, tip) in choices)
+        {
+            var item = new ComboBoxItem { Content = label };
+            if (!string.IsNullOrEmpty(tip)) ToolTipService.SetToolTip(item, tip);
+            c.Items.Add(item);
+        }
+        c.SelectedIndex = c.Items.Count > 0 ? Math.Clamp(index, 0, c.Items.Count - 1) : -1;
     }
 
     public static void Options(this ComboBox c, IEnumerable<string> choices, int index = 0)
@@ -484,6 +564,7 @@ internal static class Ui
     public static ScrollViewer Scroll(UIElement content, bool horizontal = false) => new()
     {
         Content = content,
+        Padding = horizontal ? new(0) : new(0, 0, 18, 0),
         VerticalScrollMode = horizontal ? ScrollMode.Disabled : ScrollMode.Auto,
         VerticalScrollBarVisibility = horizontal ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto,
         HorizontalScrollMode = horizontal ? ScrollMode.Auto : ScrollMode.Disabled,
@@ -502,18 +583,21 @@ internal static class Ui
     };
 
     public static Expander Disclosure(string name, FrameworkElement content, string? summary = null,
-        bool expanded = false, Action<bool>? changed = null)
+        bool expanded = false, Action<bool>? changed = null, Thickness? padding = null,
+        double headerSize = 14, bool headerBold = false)
     {
         var exp = new Expander
         {
-            Header = summary == null ? Txt(name) : Line(Txt(name, 15, true), Note(summary)),
+            Header = summary == null ? Txt(name, headerSize, headerBold) : Line(Txt(name, 15, true), Note(summary)),
             Content = content,
             IsExpanded = expanded,
+            CornerRadius = new(8),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new(0),
-            Margin = new(0, 4, 0, 4)
+            Padding = padding ?? new Thickness(14, 10, 14, 14),
+            Margin = new(0, 6, 0, 6)
         };
+        exp.Resources["ControlCornerRadius"] = new CornerRadius(8);
         AutomationProperties.SetName(exp, name);
         exp.Expanding += (_, _) => changed?.Invoke(true);
         exp.Collapsed += (_, _) => changed?.Invoke(false);

@@ -16,7 +16,7 @@
     <NuGetAudit>false</NuGetAudit>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon Condition="'$(DshIcon)' != ''">$(DshIcon)</ApplicationIcon>
-    <Version>2.1.0</Version>
+    <Version>2.2.0</Version>
     <AssemblyName>DSH-Memory</AssemblyName>
     <RootNamespace>Dsh</RootNamespace>
   </PropertyGroup>

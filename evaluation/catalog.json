@@ -2,8 +2,8 @@
   {
     "id": "chat-112",
     "family": "中文陪伴记忆 2.2",
-    "scale": "112 轮 · 快速验证",
-    "label": "中文陪伴记忆 2.2 · 112 轮 · 快速验证",
+    "scale": "112 轮",
+    "label": "中文陪伴记忆 2.2 · 112 轮",
     "source": "https://github.com/Ornn8/chat-memory-benchmark/tree/main/benchmark-2.2",
     "description": "中文 · 事实更新和隐含指代。选取不超过上限的开发题，每个人物最多 3 题，每题独立回放。",
     "exactReplay": true,
@@ -12,8 +12,8 @@
   {
     "id": "chat-500",
     "family": "中文陪伴记忆 2.2",
-    "scale": "≤ 500 轮 · 双人物",
-    "label": "中文陪伴记忆 2.2 · ≤ 500 轮 · 双人物",
+    "scale": "≤ 500 轮",
+    "label": "中文陪伴记忆 2.2 · ≤ 500 轮",
     "source": "https://github.com/Ornn8/chat-memory-benchmark/tree/main/benchmark-2.2",
     "description": "中文 · 事实更新和隐含指代。选取不超过上限的开发题，每个人物最多 3 题，每题独立回放。",
     "exactReplay": true,
@@ -22,18 +22,8 @@
   {
     "id": "chat-2000",
     "family": "中文陪伴记忆 2.2",
-    "scale": "≤ 2,000 轮 · 双人物",
-    "label": "中文陪伴记忆 2.2 · ≤ 2,000 轮 · 双人物",
-    "source": "https://github.com/Ornn8/chat-memory-benchmark/tree/main/benchmark-2.2",
-    "description": "中文 · 事实更新和隐含指代。选取不超过上限的开发题，每个人物最多 3 题，每题独立回放。",
-    "exactReplay": true,
-    "switchReplay": true
-  },
-  {
-    "id": "chat-m01",
-    "family": "中文陪伴记忆 2.2",
-    "scale": "≤ 7,043 轮 · 宋雨橙",
-    "label": "中文陪伴记忆 2.2 · ≤ 7,043 轮 · 宋雨橙",
+    "scale": "≤ 2,000 轮",
+    "label": "中文陪伴记忆 2.2 · ≤ 2,000 轮",
     "source": "https://github.com/Ornn8/chat-memory-benchmark/tree/main/benchmark-2.2",
     "description": "中文 · 事实更新和隐含指代。选取不超过上限的开发题，每个人物最多 3 题，每题独立回放。",
     "exactReplay": true,
@@ -42,8 +32,18 @@
   {
     "id": "chat-m02",
     "family": "中文陪伴记忆 2.2",
-    "scale": "≤ 5,413 轮 · 孟远舟",
-    "label": "中文陪伴记忆 2.2 · ≤ 5,413 轮 · 孟远舟",
+    "scale": "≤ 5,413 轮",
+    "label": "中文陪伴记忆 2.2 · ≤ 5,413 轮",
+    "source": "https://github.com/Ornn8/chat-memory-benchmark/tree/main/benchmark-2.2",
+    "description": "中文 · 事实更新和隐含指代。选取不超过上限的开发题，每个人物最多 3 题，每题独立回放。",
+    "exactReplay": true,
+    "switchReplay": true
+  },
+  {
+    "id": "chat-m01",
+    "family": "中文陪伴记忆 2.2",
+    "scale": "≤ 7,043 轮",
+    "label": "中文陪伴记忆 2.2 · ≤ 7,043 轮",
     "source": "https://github.com/Ornn8/chat-memory-benchmark/tree/main/benchmark-2.2",
     "description": "中文 · 事实更新和隐含指代。选取不超过上限的开发题，每个人物最多 3 题，每题独立回放。",
     "exactReplay": true,

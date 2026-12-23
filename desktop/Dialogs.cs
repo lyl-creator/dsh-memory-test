@@ -69,7 +69,7 @@ internal sealed partial class Workbench
                         {
                             if (query == "") { if (open) opened.Add(name); else opened.Remove(name); }
                             else { if (open) closedMatches.Remove(name); else closedMatches.Add(name); }
-                        });
+                        }, padding: new Thickness(0));
                         var source = Act("查看来源", () => Launch(family.First().Str("source")));
                         ToolTipService.SetToolTip(source, family.First().Str("source"));
                         var description = Note(family.First().Str("description").Split('。')[0]);
@@ -120,7 +120,7 @@ internal sealed partial class Workbench
                             }
                             else rows.Children.Add(row);
                         }
-                        section.Margin = new(0, 0, 12, 6);
+                        section.Margin = new(0, 0, 0, 6);
                         list.Children.Add(section);
                     }
                 }
@@ -305,7 +305,7 @@ internal sealed partial class Workbench
             var card = new Border
             {
                 Style = AppStyle("CardBorderStyle"),
-                Margin = new(0, 2, 12, 2),
+                Margin = new(0, 2, 0, 2),
                 Padding = new(12, 8, 8, 8)
             };
 

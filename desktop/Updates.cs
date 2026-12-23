@@ -10,7 +10,7 @@ internal static class Releases
     internal const string Site = Repository + "/releases";
     static readonly HttpClient client = new() { Timeout = TimeSpan.FromSeconds(20) };
     internal record Package(string Tag, Version Version, string Url, string Digest, long Bytes);
-    static Releases() => client.DefaultRequestHeaders.UserAgent.ParseAdd("DSH-Memory/2.1");
+    static Releases() => client.DefaultRequestHeaders.UserAgent.ParseAdd("DSH-Memory/2.2");
 
     internal static async Task<Package> Latest()
     {
@@ -107,9 +107,19 @@ internal sealed partial class Workbench
             finally { check.IsEnabled = true; }
         };
         check = Btn(this, "检查更新", checkLatest);
+        var statusRow = SettingsRow("\uE895", "检查最新版本", detail, Row(check, download), first: true);
+        if (statusRow.Child is Grid statusGrid && statusGrid.Children[1] is StackPanel textCol)
+        {
+            state.FontSize = 14;
+            state.Margin = new(0);
+            textCol.Children[0] = state;
+        }
         return PageBody("检查更新",
-            Note($"DSH 记忆评测   {currentVersion.ToString(3)}   ·   Windows x64"),
-            Card(Line(Col(state, detail), check, download)),
-            Card(Line(Txt("GitHub Releases"), Act("发布记录", () => Launch(Releases.Site)))));
+            $"当前版本 {currentVersion.ToString(3)} · Windows x64 · 手动检查 GitHub Releases 最新正式版与校验信息",
+            SettingsSection("版本状态"),
+            SettingsGroup(statusRow),
+            SettingsSection("发布渠道"),
+            SettingsGroup(
+                SettingsRow("\uE774", "GitHub Releases", "查看历史版本说明、校验文件与便携包下载", Act("发布记录", () => Launch(Releases.Site)), first: true)));
     }
 }

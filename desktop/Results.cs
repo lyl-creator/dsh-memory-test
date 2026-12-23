@@ -96,10 +96,22 @@ internal sealed partial class Workbench
         filter.SelectionChanged += (_, _) => Redraw();
         Redraw();
 
-        var main = Col(Row(focus, filter), matrix,
-            Note("差值基于同题配对样本计算；未采集项显示 —"),
-            Note(d.Str("coverage")));
-        if (s.Rows("decay").Length > 0) main.Children.Add(Curve(s, d));
+        var main = Col();
+        main.Children.Add(BuildHeroStrip(s));
+        main.Children.Add(BuildCapabilitySpotlight(s));
+        if (s.Rows("groups").Length >= 2)
+            main.Children.Add(BuildComparisonBars(s));
+        if (s.Rows("decay").Length > 0)
+            main.Children.Add(Curve(s, d));
+
+        var matrixTitle = Txt("多维度指标对照", 16, true);
+        matrixTitle.Margin = new(0, 0, 0, 4);
+        var matrixCard = Card(Col(
+            Line(matrixTitle, Row(focus, filter)),
+            matrix,
+            Note("差值基于同题配对样本计算；未采集项显示 —")), 14);
+        matrixCard.Margin = new(0, 8, 0, 6);
+        main.Children.Add(matrixCard);
 
         void SectionsFor(StackPanel box, int index)
         {
@@ -188,6 +200,371 @@ internal sealed partial class Workbench
         PlayEntrance(report);
     }
 
+    static SolidColorBrush? goodBrush, badBrush, badgeBgBrush, barTrackBrush;
+    static SolidColorBrush GoodBrush => goodBrush ??= new(Color.FromArgb(255, 16, 163, 74));
+    static SolidColorBrush BadBrush => badBrush ??= new(Color.FromArgb(255, 220, 62, 66));
+    static SolidColorBrush BadgeBgBrush => badgeBgBrush ??= new(Color.FromArgb(24, 130, 146, 158));
+    static SolidColorBrush BarTrackBrush => barTrackBrush ??= new(Color.FromArgb(34, 130, 146, 158));
+
+    static double? DoubleOpt(JsonNode? node, string path)
+    {
+        var cur = node;
+        foreach (var part in path.Split('.')) cur = cur?[part];
+        if (cur == null) return null;
+        return double.TryParse(cur.ToString(), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var val) ? val : null;
+    }
+
+    static string ShortGroup(string id) => id switch
+    {
+        "native" => "关闭",
+        "float" => "浮点",
+        "full" => "DSH",
+        _ => id
+    };
+
+    static JsonObject PickSpotlight(JsonObject[] groups) =>
+        groups.FirstOrDefault(g => g.Str("id") == "full")
+        ?? groups.FirstOrDefault(g => g.Str("id") == "float")
+        ?? groups[0];
+
+    static Border DeltaPill(string text, bool good)
+    {
+        var fg = good ? GoodBrush : BadBrush;
+        var bg = good ? Color.FromArgb(28, 16, 163, 74) : Color.FromArgb(28, 220, 62, 66);
+        var tb = new TextBlock
+        {
+            Text = text,
+            FontSize = 11,
+            FontWeight = new Windows.UI.Text.FontWeight { Weight = 600 },
+            Foreground = fg,
+            TextWrapping = TextWrapping.NoWrap
+        };
+        return new Border
+        {
+            Child = tb,
+            Background = new SolidColorBrush(bg),
+            CornerRadius = new(4),
+            Padding = new(6, 2, 6, 2),
+            Margin = new(0, 4, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+    }
+
+    static Border ThinBar(double? ratio, SolidColorBrush fill)
+    {
+        var track = new Grid { Height = 5, Margin = new(0, 6, 0, 4), CornerRadius = new(3), Background = BarTrackBrush };
+        if (ratio is double r)
+        {
+            double clamped = Math.Clamp(r, 0, 1);
+            var bar = new Border
+            {
+                Background = fill,
+                CornerRadius = new(3),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Height = 5
+            };
+            track.Children.Add(bar);
+            track.SizeChanged += (_, e) => bar.Width = Math.Max(clamped > 0 ? 4 : 0, e.NewSize.Width * clamped);
+        }
+        return new Border { Child = track };
+    }
+
+    static FrameworkElement BuildHeroStrip(JsonNode s)
+    {
+        var groups = s.Rows("groups");
+        if (groups.Length == 0) return new Grid();
+        var spot = PickSpotlight(groups);
+        string spotId = spot.Str("id");
+        bool multi = groups.Length > 1;
+        var pairVsNative = multi && spotId != "native"
+            ? s.Rows("pairs").FirstOrDefault(p => p.Str("candidate") == spotId && p.Str("baseline") == "native")
+            : null;
+        var spotBrush = MemoryPlot.SeriesBrush(spotId, 0);
+
+        Border KpiCard(string glyph, string label, string value, string sub, double? barRatio = null, Border? pill = null)
+        {
+            var icon = new FontIcon { Glyph = glyph, FontFamily = IconFont, FontSize = 14, Opacity = 0.78, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 6, 0) };
+            var lbl = Txt(label, 12, false, true);
+            lbl.Margin = new(0);
+            lbl.TextWrapping = TextWrapping.NoWrap;
+            lbl.TextTrimming = TextTrimming.CharacterEllipsis;
+            var leftHead = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            leftHead.Children.Add(icon);
+            leftHead.Children.Add(lbl);
+            FrameworkElement head = leftHead;
+            if (multi)
+            {
+                var tag = new Border
+                {
+                    Child = new TextBlock { Text = ShortGroup(spotId), FontSize = 11, Opacity = 0.85 },
+                    Background = BadgeBgBrush,
+                    CornerRadius = new(4),
+                    Padding = new(5, 1, 5, 1),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                head = Line(leftHead, tag);
+            }
+            var val = new TextBlock
+            {
+                Text = value,
+                FontSize = 24,
+                FontWeight = new Windows.UI.Text.FontWeight { Weight = 600 },
+                Margin = new(0, 6, 0, 0),
+                TextWrapping = TextWrapping.NoWrap,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            ToolTipService.SetToolTip(val, value);
+            var stack = Col(head, val);
+            if (barRatio.HasValue) stack.Children.Add(ThinBar(barRatio, spotBrush));
+            var subText = Note(sub);
+            subText.FontSize = 12;
+            subText.Margin = new(0, barRatio.HasValue ? 2 : 6, 0, 0);
+            stack.Children.Add(subText);
+            if (pill != null) stack.Children.Add(pill);
+            var card = Card(stack, 14);
+            card.Margin = new(0);
+            return card;
+        }
+
+        var memAcc = DoubleOpt(spot, "memoryAccuracy") ?? DoubleOpt(spot, "judgedAccuracy");
+        var memDelta = DoubleOpt(pairVsNative, "memoryDelta") ?? DoubleOpt(pairVsNative, "accuracyDelta");
+        var memPill = memDelta is double md && Math.Abs(md) > 1e-6
+            ? DeltaPill($"较关闭 {(md > 0 ? "+" : "")}{md * 100:0.#} pp", md > 0) : null;
+        var card1 = KpiCard("\uE73E", "记忆准确率", Format(memAcc, "ratio"),
+            $"{spot.Str("correctQuestions", "—")} / {spot.Str("judgedQuestions", "—")} 已判答对",
+            barRatio: memAcc, pill: memPill);
+
+        var covAcc = DoubleOpt(spot, "coveredAccuracy") ?? DoubleOpt(spot, "compressedAccuracy");
+        var covN = spot.Num("coveredQuestions");
+        var compN = spot.Num("compressedQuestions");
+        var compEvents = spot["replay"].Num("compactionCount");
+        var covDelta = DoubleOpt(pairVsNative, "coveredDelta");
+        var covPill = covDelta is double cd && Math.Abs(cd) > 1e-6
+            ? DeltaPill($"较关闭 {(cd > 0 ? "+" : "")}{cd * 100:0.#} pp", cd > 0) : null;
+        string covSub = covN > 0 ? $"全证据压缩 {covN} 题"
+            : compN > 0 ? $"压缩后作答 {compN} 题"
+            : $"未触发全压缩 · 已压缩 {compEvents} 次";
+        var card2 = KpiCard("\uE7B8", "压缩后记忆保持", Format(covAcc, "ratio"), covSub, barRatio: covAcc, pill: covPill);
+
+        var ttftP50 = DoubleOpt(spot, "ttft.p50");
+        var turnP50 = DoubleOpt(spot, "turn.p50");
+        var ttftDelta = DoubleOpt(pairVsNative, "ttft.p50DeltaMs");
+        var ttftPill = ttftDelta is double td && Math.Abs(td) > 0.5
+            ? DeltaPill($"较关闭 {(td > 0 ? "+" : "")}{td:#,0.#} ms", td < 0) : null;
+        var card3 = KpiCard("\uE916", "首字推理延迟 p50", Format(ttftP50, "ms"),
+            $"整轮 p50 {Format(turnP50, "ms")}", pill: ttftPill);
+
+        var avgTok = DoubleOpt(spot, "averageTokens");
+        var cacheHit = DoubleOpt(spot, "cacheHitRate");
+        var tokSave = DoubleOpt(pairVsNative, "tokenSavings");
+        var tokPill = tokSave is double ts && Math.Abs(ts) > 1e-4
+            ? DeltaPill($"Token {(ts > 0 ? "节省 " : "增加 ")}{Math.Abs(ts) * 100:0.#}%", ts > 0) : null;
+        var card4 = KpiCard("\uE9D9", "会话平均 Token", Format(avgTok),
+            $"缓存命中 {Format(cacheHit, "ratio")}", pill: tokPill);
+
+        var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10, Margin = new(0, 6, 0, 6) };
+        var cards = new[] { card1, card2, card3, card4 };
+        bool? wideState = null;
+        void Arrange(bool wide)
+        {
+            if (wideState == wide) return;
+            wideState = wide;
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            int cols = wide ? 4 : 2;
+            int rows = wide ? 1 : 2;
+            for (int c = 0; c < cols; c++) grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            for (int r = 0; r < rows; r++) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            for (int i = 0; i < cards.Length; i++)
+            {
+                Grid.SetColumn(cards[i], i % cols);
+                Grid.SetRow(cards[i], i / cols);
+            }
+        }
+        foreach (var c in cards) grid.Children.Add(c);
+        Arrange(true);
+        grid.SizeChanged += (_, e) => { if (e.NewSize.Width > 0) Arrange(e.NewSize.Width >= 700); };
+        return grid;
+    }
+
+    static FrameworkElement BuildCapabilitySpotlight(JsonNode s)
+    {
+        var groups = s.Rows("groups");
+        if (groups.Length == 0) return new Grid();
+        bool hasPlugin = groups.Any(g => g.Str("id") is "float" or "full");
+        if (!hasPlugin)
+        {
+            var icon = new FontIcon { Glyph = "\uE946", FontFamily = IconFont, FontSize = 18, VerticalAlignment = VerticalAlignment.Center, Margin = new(2, 0, 12, 0), Opacity = 0.8 };
+            var title = Txt("当前为对照基线（插件关闭）", 14, true);
+            title.Margin = new(0);
+            var desc = Note("已记录无插件时的记忆保持与推理开销。完成「插件开启（浮点）」或「插件开启（DSH）」同试卷测试后，将自动展开四维插件能力对比（哈希编码压缩、召回重排、记忆生命周期与增量压缩）。");
+            desc.FontSize = 12;
+            desc.Margin = new(0, 3, 0, 0);
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(icon, 0);
+            var textCol = Col(title, desc);
+            Grid.SetColumn(textCol, 1);
+            row.Children.Add(icon);
+            row.Children.Add(textCol);
+            var banner = Card(row, 14);
+            banner.Margin = new(0, 6, 0, 6);
+            return banner;
+        }
+
+        var spot = PickSpotlight(groups);
+        var lc = spot["replay"]?["lifecycle"];
+        var inc = spot["replay"]?["incrementalCompression"];
+        var sizes = s["matchedIndex"].Rows("sizes");
+        var lastSize = sizes.Length > 0 ? sizes[^1] : null;
+        var attr = spot["failureAttribution"];
+
+        Border PillarCard(string glyph, string title, params (string Key, string Val)[] stats)
+        {
+            var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(0, 0, 0, 6) };
+            head.Children.Add(new FontIcon { Glyph = glyph, FontFamily = IconFont, FontSize = 14, Opacity = 0.8, Margin = new(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
+            var t = Txt(title, 13, true);
+            t.Margin = new(0);
+            head.Children.Add(t);
+            var body = Col(head);
+            foreach (var (k, v) in stats)
+            {
+                var kl = Note(k); kl.FontSize = 12; kl.Margin = new(0, 2, 0, 2);
+                var vl = Txt(v, 13, true); vl.Margin = new(0, 2, 0, 2); vl.TextAlignment = TextAlignment.Right;
+                body.Children.Add(Line(kl, vl));
+            }
+            var card = Card(body, 12);
+            card.Margin = new(0);
+            return card;
+        }
+
+        var codeSave = DoubleOpt(lastSize, "codeSavings");
+        var p1 = PillarCard("\uE8EC", "① 结构化抽取与哈希编码",
+            ("实体 / 意图 / 槽位", $"{Format(lc?["entities"])} / {Format(lc?["intents"])} / {Format(lc?["slots"])}"),
+            ("等规模编码节省率", Format(codeSave, "ratio")),
+            ("DSH / 浮点编码字节", lastSize != null ? $"{Format(lastSize["dshCodeBytes"])} / {Format(lastSize["floatCodeBytes"])} B" : "—"));
+
+        var hashMs = DoubleOpt(spot, "replay.hashLookup.p50");
+        var rerankMs = DoubleOpt(spot, "replay.rerank.p50");
+        var lookupMs = DoubleOpt(spot, "replay.lookup.p50");
+        string speedText = hashMs != null || rerankMs != null
+            ? $"{Format(hashMs, "ms")} / {Format(rerankMs, "ms")}"
+            : Format(lookupMs, "ms");
+        var p2 = PillarCard("\uE721", "② 哈希粗排与重排序召回",
+            ("候选 Recall@K · MRR@K", $"{Format(spot["candidateRecall"], "ratio")} · {Format(spot["reciprocalRank"])}"),
+            ("重排 MRR 增益", Format(spot["rerankMrrGain"], diff: true)),
+            (hashMs != null || rerankMs != null ? "粗排 / 重排耗时 p50" : "检索耗时 p50", speedText));
+
+        string attrSummary = attr != null && attr.Num("observed") > 0
+            ? $"漏检 {attr.Num("gateMiss")} · 未命中 {attr.Num("retrievalMiss")} · 未注入 {attr.Num("injectionMiss")} · 答错 {attr.Num("answerError")}"
+            : "—";
+        var p3 = PillarCard("\uE74E", "③ 记忆写入更新与淘汰",
+            ("新增 / 更新 / 淘汰", $"{Format(lc?["inserted"])} / {Format(lc?["updated"])} / {Format(lc?["evicted"])}"),
+            ("过期值误用率", Format(spot["staleRate"], "ratio")),
+            ("错题归因", attrSummary));
+
+        var p4 = PillarCard("\uE7B8", "④ 增量式记忆压缩",
+            ("增量压缩次数", inc.Num("events") > 0 ? inc.Str("events") : "—"),
+            ("平均压缩率", Format(inc?["avgReductionRate"], "ratio")),
+            ("合并条数 / 耗时 p50", inc.Num("events") > 0 ? $"{Format(inc?["mergedFacts"])} / {Format(inc?["elapsed"]?["p50"], "ms")}" : $"Harness 压缩 {spot["replay"].Num("compactionCount")} 次"));
+
+        var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
+        grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        var list = new[] { p1, p2, p3, p4 };
+        for (int i = 0; i < 4; i++)
+        {
+            Grid.SetColumn(list[i], i % 2);
+            Grid.SetRow(list[i], i / 2);
+            grid.Children.Add(list[i]);
+        }
+        var header = Line(Txt("DSH 插件核心能力评估", 16, true), Note($"以「{Group(spot.Str("id"))}」为主视图；未采集项显示 —"));
+        header.Margin = new(0, 10, 0, 4);
+        return Col(header, grid);
+    }
+
+    static FrameworkElement BuildComparisonBars(JsonNode s)
+    {
+        var groups = s.Rows("groups");
+        var legend = Row();
+        for (int i = 0; i < groups.Length; i++)
+        {
+            var dot = Txt("● ", 13);
+            dot.Margin = new(0, 0, 2, 0);
+            dot.Foreground = MemoryPlot.SeriesBrush(groups[i].Str("id"), i);
+            var lbl = Txt(Group(groups[i].Str("id")) + "   ", 12);
+            lbl.Margin = new(0);
+            legend.Children.Add(dot);
+            legend.Children.Add(lbl);
+        }
+        var body = Col(Line(Txt("各组核心指标直方对比", 16, true), legend));
+
+        void AddMetric(string label, string key, string unit, bool isRatio)
+        {
+            var vals = groups.Select(g => DoubleOpt(g, key)).ToArray();
+            if (vals.All(v => v == null)) return;
+            double max = isRatio ? 1.0 : Math.Max(1e-9, vals.OfType<double>().DefaultIfEmpty(0).Max());
+            var section = Col();
+            section.Margin = new(0, 8, 0, 2);
+            var ml = Txt(label, 13, true);
+            ml.Margin = new(0, 0, 0, 4);
+            section.Children.Add(ml);
+            for (int i = 0; i < groups.Length; i++)
+            {
+                var g = groups[i];
+                var gLabel = Note(Group(g.Str("id")));
+                gLabel.FontSize = 12;
+                gLabel.Width = 104;
+                gLabel.Margin = new(0);
+                var valText = Txt(Format(vals[i], unit), 12, true);
+                valText.Width = 96;
+                valText.TextAlignment = TextAlignment.Right;
+                valText.Margin = new(0);
+
+                var track = new Grid { Height = 8, CornerRadius = new(4), Background = BarTrackBrush, VerticalAlignment = VerticalAlignment.Center };
+                if (vals[i] is double v)
+                {
+                    double frac = Math.Clamp(v / max, 0, 1);
+                    var bar = new Border
+                    {
+                        Background = MemoryPlot.SeriesBrush(g.Str("id"), i),
+                        CornerRadius = new(4),
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        Height = 8
+                    };
+                    track.Children.Add(bar);
+                    track.SizeChanged += (_, e) => bar.Width = Math.Max(frac > 0 ? 4 : 0, e.NewSize.Width * frac);
+                }
+
+                var row = new Grid { ColumnSpacing = 8, Margin = new(0, 2, 0, 2) };
+                row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+                Grid.SetColumn(gLabel, 0);
+                Grid.SetColumn(track, 1);
+                Grid.SetColumn(valText, 2);
+                row.Children.Add(gLabel);
+                row.Children.Add(track);
+                row.Children.Add(valText);
+                section.Children.Add(row);
+            }
+            body.Children.Add(section);
+        }
+
+        AddMetric("记忆题答对率", "memoryAccuracy", "ratio", isRatio: true);
+        AddMetric("证据全压缩后答对率", "coveredAccuracy", "ratio", isRatio: true);
+        AddMetric("首字延迟 p50（越低越快）", "ttft.p50", "ms", isRatio: false);
+        AddMetric("整段会话平均 Token（越低越省）", "averageTokens", "tokens", isRatio: false);
+
+        var card = Card(body, 14);
+        card.Margin = new(0, 10, 0, 6);
+        return card;
+    }
+
     sealed class MemoryPlot : Canvas
     {
         static readonly Color[] seriesColors =
@@ -196,14 +573,15 @@ internal sealed partial class Workbench
         ];
         static int SeriesIndex(string id, int fallback) => id switch { "native" => 0, "float" => 1, "full" => 2, _ => fallback % seriesColors.Length };
         internal static SolidColorBrush SeriesBrush(string id, int fallback) => new(seriesColors[SeriesIndex(id, fallback)]);
-        static readonly SolidColorBrush RuleBrush = new(Color.FromArgb(90, 128, 128, 128));
+        static SolidColorBrush? ruleBrush;
+        static SolidColorBrush RuleBrush => ruleBrush ??= new(Color.FromArgb(90, 128, 128, 128));
         readonly record struct PlotPoint(double X, double Y, int Style, int Previous, string Description);
         readonly List<PlotPoint> points = [];
         readonly List<(double X, string Label)> labels = [];
 
         public MemoryPlot()
         {
-            Height = 235;
+            Height = 244;
             Margin = new(0, 10, 0, 6);
             SizeChanged += (_, _) => Redraw();
         }
@@ -238,7 +616,7 @@ internal sealed partial class Workbench
         void Redraw()
         {
             Children.Clear();
-            double w = ActualWidth - 110;
+            double w = ActualWidth - 102;
             if (w < 30 || labels.Count == 0) return;
 
             for (int i = 0; i < 5; i++)
@@ -264,7 +642,7 @@ internal sealed partial class Workbench
                 cap.Width = 76;
                 cap.TextAlignment = TextAlignment.Center;
                 Canvas.SetLeft(cap, 54 + x * w - 38);
-                Canvas.SetTop(cap, 204);
+                Canvas.SetTop(cap, 206);
                 Children.Add(cap);
                 lastX = x * w;
             }
@@ -330,8 +708,13 @@ internal sealed partial class Workbench
         canvas.SetSeries(Series());
         axis.SelectionChanged += (_, _) => { canvas.SetSeries(Series()); DataTable(); };
         var heading = Txt(raw.Length > 1 ? "记忆准确率衰减" : "单距离结果（无衰减曲线）", 16, true);
-        heading.Margin = new(0, 14, 0, 4);
-        return Col(Line(heading, axis), legend, canvas, expand);
+        heading.Margin = new(0);
+        var coverage = Note(d.Str("coverage"));
+        coverage.FontSize = 12;
+        coverage.Margin = new(0, 2, 0, 4);
+        var card = Card(Col(Line(heading, axis), coverage, legend, canvas, expand), 14);
+        card.Margin = new(0, 10, 0, 6);
+        return card;
     }
 
     sealed record JudgementRow(string Variant, string Verdict, string Info, string Question, string Details, string Evidence, string Probe, string Timing);

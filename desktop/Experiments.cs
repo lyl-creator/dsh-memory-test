@@ -4,7 +4,13 @@ namespace Dsh;
 
 internal sealed partial class Workbench
 {
-    readonly ComboBox entry = Combo("新建对照实验", "继续已有实验", "单次测试"), existing = Combo();
+    static readonly (string Label, string Tip)[] EntryChoices =
+    [
+        ("新建对照实验", "创建新实验批次，首组完成后自动锁定公共参数，三组齐备自动生成对比报告"),
+        ("继续已有实验", "沿用已锁定公共参数，继续完成同一实验的其余对照分组"),
+        ("单次测试", "独立运行单组评测，不锁定实验参数")
+    ];
+    readonly ComboBox entry = ComboTips(EntryChoices), existing = Combo();
     readonly StackPanel stages = Col();
     FrameworkElement[] common = [];
     JsonObject? lockedDesign;
@@ -89,7 +95,7 @@ internal sealed partial class Workbench
             var h = members.FirstOrDefault(x => x.Str("variant") == groups[i]);
             var state = Txt(h == null ? "待测试" : "已完成");
             if (h != null) ToolTipService.SetToolTip(state, h.DisplayTime());
-            stages.Children.Add(Line(Txt(group.Items[i]?.ToString() ?? "", 14), state));
+            stages.Children.Add(Line(Txt(Group(groups[i]), 14), state));
         }
         if (members.Length == 3)
             stages.Children.Add(Btn(this, "查看对比报告", () => OpenComparison(members[0].Str("id"))));
@@ -103,7 +109,8 @@ internal sealed partial class Workbench
             if (field is Control c) c.IsEnabled = lockedDesign == null;
             else if (field is Border b && b.Child is Panel p) SetPanelEnabled(p, lockedDesign == null);
         }
-        ToolTipService.SetToolTip(entry, entry.SelectedIndex == 0 ? "首组完成后锁定公共参数，三组齐备自动生成对比报告" : null);
+        if (entry.SelectedIndex >= 0 && entry.SelectedIndex < EntryChoices.Length)
+            ToolTipService.SetToolTip(entry, EntryChoices[entry.SelectedIndex].Tip);
         if (lockedDesign is { } d)
         {
             SelectDataset(d.Str("dataset"));
@@ -117,7 +124,13 @@ internal sealed partial class Workbench
                 limit.Text = d.Str("limit");
                 repeat.Text = d.Str("repeat");
                 judge.Text = d.Str("judgeModel");
-                pressure.SelectedIndex = d.Str("compaction") == "fixed" ? 4 : d.Num("compactionThreshold") switch { 32768 => 1, 65536 => 2, 131072 => 3, _ => 0 };
+                if (d.Str("compaction") == "fixed") pressure.SelectedIndex = 5;
+                else
+                {
+                    int thr = d.Num("compactionThreshold");
+                    pressure.SelectedIndex = thr switch { 32768 => 1, 65536 => 2, 131072 => 3, > 0 => 4, _ => 0 };
+                    if (pressure.SelectedIndex == 4) customThreshold.Text = Math.Max(1, (int)Math.Round(thr / 1024.0)).ToString();
+                }
                 extra.SelectedIndex = d.Str("extraTurns") switch { "10" => 1, "10,30" => 2, _ => 0 };
                 paperCount.Text = d.Str("pointCount");
                 if (plan.SelectedIndex >= 2) { spacing.SelectedIndex = 2; custom.Text = d.Str("distances"); }

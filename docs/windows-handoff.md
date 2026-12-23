@@ -1,6 +1,6 @@
 # DSH 记忆评测 · Windows 项目交接
 
-本文记录 `v2.1.0` WinUI 3 单文件桌面版架构、维护入口与验证流程。
+本文记录 `v2.2.0` WinUI 3 单文件桌面版架构、维护入口与验证流程。
 
 ## 1. 当前架构与交付状态
 
@@ -22,10 +22,10 @@ WinUI 3 桌面窗口（DirectComposition 高刷滚动 · Mica 背景 · Navigati
 
 | 入口 | 职责 |
 |---|---|
-| `desktop/App.xaml(.cs)`、`GlobalUsings.cs`、`Ui.cs` | 应用入口、主题切换、DWM 标题栏同步、原生 `ScrollViewer`（Windows 11 DirectManipulation 滚轮与触控板手感）、自定义窗口标题栏图标、对话框与通用控件。 |
-| `desktop/Workbench.cs`、`Navigation.cs`、`Settings.cs` | 主窗口布局、`NavigationView` 覆盖式侧边栏、偏好设置、评测配置表单、自适应轮询。 |
+| `desktop/App.xaml(.cs)`、`GlobalUsings.cs`、`Ui.cs` | 应用入口、主题切换、DWM 标题栏同步、原生 `ScrollViewer`（Windows 11 DirectManipulation 滚轮与触控板手感、滚动条防遮挡通道）、`DshComboBox` 光标修复、自定义窗口标题栏图标、对话框与通用控件。 |
+| `desktop/Workbench.cs`、`Navigation.cs`、`Settings.cs` | 主窗口布局、评测中关闭窗口二次确认、`NavigationView` 覆盖式侧边栏、Windows 11 风格全宽设置页、评测配置表单（含自定义 K 历史压缩阈值与下拉悬浮说明）、自适应轮询。 |
 | `desktop/Dialogs.cs`、`Experiments.cs`、`Storage.cs`、`Updates.cs` | 数据集库、环境与连接（桌面版实时版本探测与 npx 切换、一键复制命令）、虚拟化评测记录（`ItemsRepeater`）、对照实验、占用统计与清理、GitHub Releases 更新检查。 |
-| `desktop/Results.cs`、`Report.cs`、`Export.cs`、`Pdf.cs` | 结果页（`SelectorBar` 懒加载标签、向量衰减曲线、错题与待复核一键直达、虚拟化逐题判定）、研究观测表格、UTF-8 BOM CSV/Markdown 与 SkiaSharp PDF 导出。 |
+| `desktop/Results.cs`、`Report.cs`、`Export.cs`、`Pdf.cs` | 结果页（KPI 卡片、四维 DSH 插件能力评估、组别直方对比、`SelectorBar` 懒加载标签、向量衰减曲线、错题与待复核一键直达、虚拟化逐题判定）、研究观测表格、UTF-8 BOM CSV/Markdown 与 SkiaSharp PDF 导出。 |
 | `desktop/Engine.cs`、`WindowsJob.cs` | 根目录解析（兼容单文件自解压路径）、进程内路由、Python 调用、子进程生命周期管理。 |
 | `desktop/Core/*.cs` | 本机 Harness 探测与托管、固定试卷、距离/延时方案、回放执行、规则与语义评分、遥测聚合（粗排/重排、生命周期、增量压缩、错误归因）、对照统计与缓存。 |
 | `evaluation/` | 数据集目录、转换脚本、人工复核题库、本机 Harness Web 协议客户端与回放桥 `replay-web.mjs`。 |
@@ -34,7 +34,7 @@ WinUI 3 桌面窗口（DirectComposition 高刷滚动 · Mica 背景 · Navigati
 ## 3. 核心评测规则
 
 - 支持单次测试、新建对照实验、继续已有实验。首组有效记录锁定公共参数；三组齐全自动生成对比报告，两组可手动合并。组别标签不替用户切换插件。
-- 对照组共享相同数据、试卷和关键配置。原角色回放与实时模式均保留 Harness 原生压缩，额外阈值不修改模型窗口。
+- 对照组共享相同数据、试卷和关键配置。离线历史注入与在线多轮生成均保留 Harness 原生压缩，额外阈值不修改模型窗口。
 - 缺失的观测指标保持 `null`（显示 `—`），不计为零。
 - `Report.cs` 与 `Ui.cs` 中的 WinRT 画刷/字体均采用惰性初始化，确保 `Export.Write` / `Pdf.Write` 在后台线程安全调用。
 

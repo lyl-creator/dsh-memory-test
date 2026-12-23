@@ -73,7 +73,7 @@ internal sealed partial class Engine
         {
             cost = new[]{memory,covered,Metric("整段会话平均 Token","averageTokens","completeUsage","tokenDelta","tokenPairs","tokens"," 段"),
                 Metric("首字延迟中位数","ttft.p50","ttft.n","ttft.p50DeltaMs","ttft.n","ms"," 次")},
-            quality = new[] { memory, covered, Metric("旧值误用率", "staleRate", "staleQuestions", "staleDelta", "stalePairs"), Metric("整轮延迟 p95", "turn.p95", "turn.n", "turn.p95DeltaMs", "turn.n", "ms", " 次") },
+            quality = new[] { memory, covered, Metric("过期值误用率", "staleRate", "staleQuestions", "staleDelta", "stalePairs"), Metric("整轮延迟 p95", "turn.p95", "turn.n", "turn.p95DeltaMs", "turn.n", "ms", " 次") },
             review = new[]{Metric("计划题答对率","accuracy","runs"),Metric("已判答对率","judgedAccuracy","judgedQuestions","accuracyDelta","pairs"),
                 Metric("已判错题","wrong",unit:"count"),Metric("待复核题","reviewQuestions",unit:"count")},
             plugin = new[]{Metric("候选 Recall@K","candidateRecall","retrievalQuestions","candidateRecall.delta","candidateRecall.n"),
@@ -96,6 +96,6 @@ internal sealed partial class Engine
         }
         string warning = groups.Any(g => g.Num("valid") < g.Num("runs") || g.Num("reviewQuestions") > 0) ? "有无效或待复核题，记忆题答对率以计划题数为分母。" : "";
         if (groups.Any(g => g.Str("id") is "float" or "full" && g.Num("gateObserved") == 0 && g["replay"].Num("writeEvents") == 0)) warning += " 未观测到插件事件，请核对开关。";
-        return Obj(new { title = Title(s), labels, comparisons, views, bands, coverage, warning, replay = s.Str("historyMode", s.Str("historicalAssistant")) == "recorded" || s.Str("dataset").StartsWith("mrcr-") ? "原角色回放" : "实时对话" });
+        return Obj(new { title = Title(s), labels, comparisons, views, bands, coverage, warning, replay = s.Str("historyMode", s.Str("historicalAssistant")) == "recorded" || s.Str("dataset").StartsWith("mrcr-") ? "离线历史注入" : "在线多轮生成" });
     }
 }

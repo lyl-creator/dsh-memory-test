@@ -34,7 +34,7 @@ internal sealed partial class Workbench
         judge.Text = prefs.Str("judge");
     }
 
-    UIElement BuildNavigation(FrameworkElement bar, FrameworkElement home)
+    UIElement BuildNavigation(FrameworkElement home)
     {
         NavigationViewItem MakeItem(string label, string glyph, int index, bool footer)
         {
@@ -58,7 +58,7 @@ internal sealed partial class Workbench
 
         pages = [home, UpdatePage(), Preferences()];
         pageHost.Transitions = [new EntranceThemeTransition { FromVerticalOffset = 14 }];
-        nav.Content = Layout(bar, pageHost);
+        nav.Content = pageHost;
         nav.ItemInvoked += (_, args) =>
         {
             if (args.InvokedItemContainer?.Tag is not int index) return;
@@ -85,20 +85,118 @@ internal sealed partial class Workbench
         if (index == 2) refreshStorage?.Invoke();
     }
 
-    static UIElement PageBody(string title, params UIElement[] children)
+    static UIElement PageBody(string title, string? subtitle = null, params UIElement[] children)
     {
-        var body = Col(Txt(title, 28, true));
-        body.Margin = new(24, 12, 24, 32);
+        var head = Txt(title, 28, true);
+        head.Margin = new(0, 0, 0, string.IsNullOrWhiteSpace(subtitle) ? 4 : 2);
+        var body = Col(head);
+        if (!string.IsNullOrWhiteSpace(subtitle))
+        {
+            var sub = Note(subtitle);
+            sub.Margin = new(0, 0, 0, 6);
+            body.Children.Add(sub);
+        }
+        body.HorizontalAlignment = HorizontalAlignment.Stretch;
+        body.Margin = new(28, 12, 16, 40);
         foreach (var item in children) body.Children.Add(item);
         return Scroll(body);
     }
 
+    static TextBlock SettingsSection(string title)
+    {
+        var t = Txt(title, 14, true);
+        t.Margin = new(2, 20, 0, 8);
+        return t;
+    }
+
+    static Border SettingsGroup(params UIElement[] rows)
+    {
+        var card = new Border
+        {
+            Child = Col(rows),
+            Style = AppStyle("CardBorderStyle"),
+            Padding = new(0),
+            Margin = new(0, 0, 0, 4)
+        };
+        return card;
+    }
+
+    static Border SettingsRow(string glyph, string title, TextBlock? description, FrameworkElement control, bool first = false)
+    {
+        var icon = new FontIcon
+        {
+            Glyph = glyph,
+            FontFamily = IconFont,
+            FontSize = 18,
+            Opacity = 0.88,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new(2, 0, 16, 0)
+        };
+        var heading = Txt(title, 14, true);
+        heading.Margin = new(0);
+        var text = Col(heading);
+        if (description != null && !string.IsNullOrEmpty(description.Text))
+        {
+            description.FontSize = 12;
+            description.Margin = new(0, 2, 0, 0);
+            text.Children.Add(description);
+        }
+        text.VerticalAlignment = VerticalAlignment.Center;
+        control.VerticalAlignment = VerticalAlignment.Center;
+        control.Margin = new(16, 0, 0, 0);
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(icon, 0);
+        Grid.SetColumn(text, 1);
+        Grid.SetColumn(control, 2);
+        grid.Children.Add(icon);
+        grid.Children.Add(text);
+        grid.Children.Add(control);
+
+        return new Border
+        {
+            Child = grid,
+            Padding = new(18, 13, 18, 13),
+            Style = first ? null : AppStyle("DividerTopBorderStyle")
+        };
+    }
+
+    static Border SettingsRow(string glyph, string title, string? description, FrameworkElement control, bool first = false) =>
+        SettingsRow(glyph, title, string.IsNullOrEmpty(description) ? null : Note(description), control, first);
+
     UIElement Preferences()
     {
-        var auto = new CheckBox { Content = "完成后自动归档会话", IsChecked = archive.IsChecked, Margin = new(0, 10, 0, 8) };
+        var autoSwitch = new ToggleSwitch
+        {
+            IsOn = archive.IsChecked == true,
+            OnContent = "开",
+            OffContent = "关",
+            MinWidth = 0,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        AutomationProperties.SetName(autoSwitch, "自动归档会话");
+
         var times = Input(repeat.Text);
+        times.Width = 100;
+        times.HorizontalAlignment = HorizontalAlignment.Right;
+        AutomationProperties.SetName(times, "重复次数");
+
         var model = Input(judge.Text);
+        model.Width = 260;
+        model.HorizontalAlignment = HorizontalAlignment.Right;
+        model.PlaceholderText = "留空沿用被测模型";
+        AutomationProperties.SetName(model, "裁判模型");
+
+        theme.Width = 168;
+        theme.HorizontalAlignment = HorizontalAlignment.Right;
+
+        settingsConnNote = Note(string.IsNullOrEmpty(connInfo.Text) ? "正在检测本机 DeepSeek Harness…" : connInfo.Text);
+
         var saved = Note();
+        saved.Margin = new(0);
         void Store()
         {
             Directory.CreateDirectory(DataRoot);
@@ -106,36 +204,64 @@ internal sealed partial class Workbench
             try { File.WriteAllText(temp, prefs.ToJsonString()); File.Move(temp, PrefFile, true); }
             finally { File.Delete(temp); }
         }
+        var reset = Act("恢复默认", () =>
+        {
+            times.Text = "1";
+            model.Text = "";
+            autoSwitch.IsOn = false;
+            saved.Text = "已填入默认值，点击「保存默认值」生效";
+        });
         var apply = Act("保存默认值", () =>
         {
             try
             {
                 prefs["repeat"] = Number(times, "重复次数").ToString();
                 prefs["judge"] = model.Text.Trim();
-                prefs["archive"] = auto.IsChecked == true;
+                prefs["archive"] = autoSwitch.IsOn;
                 Store();
-                saved.Text = "已保存，下次启动生效";
+                if (!active && !preparing && lockedDesign == null)
+                {
+                    repeat.Text = prefs.Str("repeat", "1");
+                    judge.Text = prefs.Str("judge");
+                    archive.IsChecked = autoSwitch.IsOn;
+                    saved.Text = "已保存并立即生效";
+                }
+                else
+                {
+                    saved.Text = "已保存，下次新建评测生效";
+                }
             }
             catch (Exception ex) { _ = AlertAsync(this, ex.Message); }
         }, true);
-        theme.Width = 182;
-        times.Width = 100;
-        model.Width = 240;
-        model.VerticalAlignment = VerticalAlignment.Center;
-        model.PlaceholderText = "留空沿用被测模型";
-        times.Margin = new(0, 0, 0, 6);
-        var defaults = Col(Line(Txt("重复次数"), times), Line(Txt("裁判模型"), model));
-        defaults.SizeChanged += (_, _) => model.Width = Math.Clamp(defaults.ActualWidth * .43, 180, 400);
-        AutomationProperties.SetName(times, "重复次数");
-        AutomationProperties.SetName(model, "裁判模型");
-        return PageBody("设置",
-            Txt("外观", 18, true), Card(Line(Txt("主题"), theme)),
-            Txt("本机服务", 18, true), Card(Line(Txt("DeepSeek Harness"), Btn(this, "环境与连接", EnvironmentDialog))),
-            Txt("评测默认值", 18, true), Card(Col(defaults, auto, Line(saved, apply))),
-            Txt("数据管理", 18, true), StoragePanel(),
-            Txt("关于", 18, true), Card(Line(
-                Col(Txt("DSH 记忆评测   " + typeof(Workbench).Assembly.GetName().Version!.ToString(3)), Note("作者 lyl-creator")),
-                Act("GitHub 仓库", () => Launch(Releases.Repository)),
-                Btn(this, "检查更新", async () => { Navigate(1); await checkLatest(); }))));
+        var footerRow = new Border
+        {
+            Child = Line(saved, reset, apply),
+            Padding = new(18, 10, 18, 10),
+            Style = AppStyle("DividerTopBorderStyle")
+        };
+
+        var version = typeof(Workbench).Assembly.GetName().Version!.ToString(3);
+        var aboutActions = Row(
+            Act("GitHub 仓库", () => Launch(Releases.Repository)),
+            Btn(this, "检查更新", async () => { Navigate(1); await checkLatest(); }));
+
+        return PageBody("设置", null,
+            SettingsSection("外观"),
+            SettingsGroup(
+                SettingsRow("\uE790", "应用主题", (string?)null, theme, first: true)),
+            SettingsSection("本机服务"),
+            SettingsGroup(
+                SettingsRow("\uE839", "DeepSeek Harness", settingsConnNote, Btn(this, "环境与连接", EnvironmentDialog), first: true)),
+            SettingsSection("评测默认值"),
+            SettingsGroup(
+                SettingsRow("\uE8EE", "默认重复次数", "新建评测时每段对话默认重复运行的次数", times, first: true),
+                SettingsRow("\uE99A", "默认裁判模型", "用于语义判分的模型标识，留空则沿用被测模型", model),
+                SettingsRow("\uE7B8", "自动归档会话", "评测完成后自动归档本次创建的测试与裁判会话", autoSwitch),
+                footerRow),
+            SettingsSection("数据管理"),
+            StoragePanel(),
+            SettingsSection("关于"),
+            SettingsGroup(
+                SettingsRow("\uE946", "DSH 记忆评测", $"版本 {version} · Windows x64 · 作者 lyl-creator", aboutActions, first: true)));
     }
 }
