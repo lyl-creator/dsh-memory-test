@@ -4,6 +4,7 @@ import http.client
 import http.cookiejar
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -61,11 +62,14 @@ class Harness:
         payload = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
         for attempt in range(2):
             conn = getattr(self.local, "connection", None)
-            if conn is not None and time.monotonic() - self.local.last_used > 3:
+            if conn is not None and time.monotonic() - self.local.last_used > 30:
                 conn.close()
                 conn = None
             if conn is None:
                 conn = self.transport(self.authority, timeout=timeout)
+                conn.connect()
+                if conn.sock is not None:
+                    conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self.local.connection = conn
             conn.timeout = timeout
             if conn.sock is not None:
@@ -193,11 +197,14 @@ class Harness:
         if assistant is None:
             return self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold)
         queued = self.replay({"sessionId": session, "requestId": request_id, "user": prompt,
-                              "assistant": assistant, "notify": True, "observe": session in self.observed})
+                              "assistant": assistant, "notify": True, "observe": session in self.observed,
+                              "measure": threshold is not None})
+        if queued.get("busy") is True:
+            raise HarnessError("评测会话有其他正在处理的输入")
         notify = queued.get("notify") is True
         completed = False
         try:
-            result = self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold, notify)
+            result = self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold, notify, prefetched=queued)
             if result["answer"] != assistant:
                 raise HarnessError("Harness 日志中的助手消息与原始回复不同")
             completed = result.get("notification", False)
@@ -229,15 +236,22 @@ class Harness:
             pass
         return None
 
-    def submit_turn(self, session, prompt, compact, timeout_ms, request_id, threshold, notify=False):
-        state = self.session("state", {"sessionId": session})
-        if state["running"] or state.get("queue") or state.get("pendingInput"):
-            raise HarnessError("评测会话有其他正在处理的输入")
-        after = state["cursor"]
+    def submit_turn(self, session, prompt, compact, timeout_ms, request_id, threshold, notify=False, prefetched=None):
+        if (isinstance(prefetched, dict) and prefetched.get("idle") is True
+                and type(prefetched.get("cursor")) is int):
+            after = prefetched["cursor"]
+        else:
+            state = self.session("state", {"sessionId": session})
+            if state["running"] or state.get("queue") or state.get("pendingInput"):
+                raise HarnessError("评测会话有其他正在处理的输入")
+            after = state["cursor"]
         check = None
         if threshold is not None:
-            measurement = self.replay({"sessionId": session, "requestId": request_id, "measure": True})
-            tokens = measurement.get("tokens")
+            if isinstance(prefetched, dict) and type(prefetched.get("tokens")) is int:
+                tokens = prefetched["tokens"]
+            else:
+                measurement = self.replay({"sessionId": session, "requestId": request_id, "measure": True})
+                tokens = measurement.get("tokens")
             if type(tokens) is not int or tokens < 0:
                 raise HarnessError("没有可用的上下文估算值，已停止本段回放。")
             check = {"type": "pressure-check", "session": session, "tokens": tokens, "threshold": threshold}

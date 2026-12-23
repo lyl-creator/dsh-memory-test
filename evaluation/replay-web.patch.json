@@ -1,1 +1,5 @@
-[{ "insert": [{ "id": "dsh-eval-replay", "name": "./replay-web.mjs" }] }]
+[
+  { "id": "workspace-changes", "disabled": true },
+  { "id": "ui-deliverables", "disabled": true },
+  { "insert": [{ "id": "dsh-eval-replay", "name": "./replay-web.mjs" }] }
+]

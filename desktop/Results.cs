@@ -822,7 +822,21 @@ internal sealed partial class Workbench
         };
         decision.SelectionChanged += async (_, _) => await Safe(this, () => Load(0));
         variant.SelectionChanged += async (_, _) => await Safe(this, () => Load(0));
-        return Layout(Row(decision, variant), body, Line(label, prev, next));
+        var filterBar = new Border
+        {
+            Child = Row(decision, variant),
+            Padding = new(0, 2, 0, 10),
+            Margin = new(0, 0, 0, 8),
+            Style = AppStyle("DividerBottomBorderStyle")
+        };
+        var pagerBar = new Border
+        {
+            Child = Line(label, prev, next),
+            Padding = new(0, 8, 0, 0),
+            Margin = new(0, 6, 0, 0),
+            Style = AppStyle("DividerTopBorderStyle")
+        };
+        return Layout(filterBar, body, pagerBar);
     }
 
     async Task ExportPdf(string id, JsonNode s, JsonNode d)

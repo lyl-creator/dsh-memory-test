@@ -53,6 +53,26 @@ export function apply(ctx) {
   const root = resolve(process.env.DSH_EVAL_REPLAY_ROOT ?? fileURLToPath(new URL('../data/gui-runs', import.meta.url)));
   const pending = new Map();
   const observations = new WeakMap();
+  const verifiedSessions = new Map();
+  let ownedRootPromise;
+  async function verifyWorkspace(sessionId, session) {
+    const cwd = session?.header?.cwd;
+    if (!cwd) return null;
+    const cached = verifiedSessions.get(sessionId);
+    if (cached && cached.cwd === cwd) return cached.kind;
+    ownedRootPromise ??= realpath(root).catch(() => null);
+    const [actual, ownedRoot] = await Promise.all([realpath(cwd).catch(() => null), ownedRootPromise]);
+    const rel = actual && ownedRoot && relative(ownedRoot, actual);
+    const parts = rel && !isAbsolute(rel) ? rel.split(sep) : [];
+    let kind = null;
+    if (parts.length === 3 && managed.test(parts[0])) {
+      if (parts[1] === 'judge-workspaces' && /^[0-9]{5,}$/u.test(parts[2])) kind = 'judge';
+      else if (parts[1] === 'workspaces' && /^run-[0-9]+$/u.test(parts[2])) kind = 'run';
+    }
+    if (kind) verifiedSessions.set(sessionId, { cwd, kind });
+    return kind;
+  }
+  ctx.on('session/disposed', session => { verifiedSessions.delete(session.id); });
   function readObservation(session, requestId) {
     const turn = observations.get(session);
     if (!turn?.matched || turn.requestId !== requestId) return;
@@ -180,13 +200,9 @@ export function apply(ctx) {
       if (Number.isInteger(input.waitMs) && input.waitMs > 0 && input.waitMs <= 2000) {
         return notification(sessionId, requestId, input.waitMs);
       }
-      const cwd = ctx.sessions.get(sessionId)?.header.cwd;
-      const actual = cwd && await realpath(cwd).catch(() => null);
-      const ownedRoot = await realpath(root).catch(() => null);
-      const path = actual && ownedRoot && relative(ownedRoot, actual);
-      const parts = path && !isAbsolute(path) ? path.split(sep) : [];
-      if (input.selection && parts.length === 3 && managed.test(parts[0])
-          && parts[1] === 'judge-workspaces' && /^[0-9]{5,}$/u.test(parts[2])) {
+      const session = ctx.sessions.get(sessionId);
+      const workspaceKind = await verifyWorkspace(sessionId, session);
+      if (input.selection && workspaceKind === 'judge') {
         // session/selectModel also persists a global default. Only change this new judge session.
         const agent = ctx.agents.get(sessionId);
         const { provider, model } = input.selection;
@@ -202,16 +218,13 @@ export function apply(ctx) {
           return Response.json({ error: '裁判模型不可用' }, { status: 400 });
         }
       }
-      if (input.selection || parts.length !== 3 || !managed.test(parts[0]) || parts[1] !== 'workspaces' || !/^run-[0-9]+$/u.test(parts[2])) {
+      if (input.selection || workspaceKind !== 'run') {
         return Response.json({ error: '该会话不属于评测工作区' }, { status: 403 });
       }
-      if (input.measure === true) {
-        const session = ctx.sessions.get(sessionId);
-        if (!session) return Response.json({ error: '评测会话已关闭' }, { status: 404 });
+      if (!session) return Response.json({ error: '评测会话已关闭' }, { status: 404 });
+      if (input.measure === true && user === undefined && assistant === undefined) {
         return Response.json({ tokens: ctx.tokenMeter.measure(session).totalTokens });
       }
-      const session = ctx.sessions.get(sessionId);
-      if (!session) return Response.json({ error: '评测会话已关闭' }, { status: 404 });
       if (input.readObservation === true) {
         return Response.json({ requestId, observation:readObservation(session, requestId) });
       }
@@ -219,6 +232,15 @@ export function apply(ctx) {
       if (!live && (!text(user) || !text(assistant))) return Response.json({ error: '无效的历史消息' }, { status: 400 });
       for (const [id, value] of pending) if (value.expires < Date.now()) pending.delete(id);
       if (pending.has(sessionId)) return Response.json({ error: '该会话已有回放等待处理' }, { status: 409 });
+      let idle = false;
+      if (!live) {
+        const agent = ctx.agents.get(sessionId);
+        if (!agent || agent.session !== session || agent.status === 'running' ||
+            agent.inbox.nextTurn.length || agent.inbox.nextStep.length) {
+          return Response.json({ busy: true });
+        }
+        idle = true;
+      }
       if (input.observe === true) observations.set(session, { requestId, records:[], matched:false });
       if (live) return Response.json({ observing:true });
       const notify = input.notify === true && Boolean(session);
@@ -231,7 +253,9 @@ export function apply(ctx) {
         watches.set(sessionId, watch);
       }
       pending.set(sessionId, { requestId, user, assistant, expires: Date.now() + 120_000 });
-      return Response.json({ queued: true, notify });
+      const reply = { queued: true, notify, idle, cursor: session.seq - 1 };
+      if (input.measure === true) reply.tokens = ctx.tokenMeter.measure(session).totalTokens;
+      return Response.json(reply);
     },
   }));
 

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import statistics
 import subprocess
 import tempfile
 import time
@@ -33,7 +34,12 @@ def test(directory):
         dict(id="memory-fixture", name=str(adapter)),
         dict(id="write-probe", name=str(ROOT / "evaluation/fixtures/write-probe.mjs")),
     ]
-    patch = [dict(id="agent-default-model", config=dict(provider="memory-eval", model="fixture")), dict(insert=plugins)]
+    patch = [
+        dict(id="workspace-changes", disabled=True),
+        dict(id="ui-deliverables", disabled=True),
+        dict(id="agent-default-model", config=dict(provider="memory-eval", model="fixture")),
+        dict(insert=plugins),
+    ]
     (app / "evaluation/replay-web.patch.json").write_text(json.dumps(patch), "utf8")
     env = dict(os.environ, DSH_HOME=str(directory / "home"), DSH_TELEMETRY_DISABLED="1",
                DSH_TEST_WRITES=str(directory / "writes.jsonl"))
@@ -61,6 +67,7 @@ def test(directory):
                           probeMode="paper", webGroup="native", compaction="natural",
                           judgeModel="memory-eval/judge-fixture", archiveSessions=True)
             config.update(experiment="Smoke", experimentId="smoke-3")
+            t_start = time.monotonic()
             for variant in ("native", "float", "full"):
                 config["webGroup"] = variant
                 path = "runs/" + call("runs", config)["id"]
@@ -85,11 +92,18 @@ def test(directory):
                 combined = call("compare-web", body)
                 if variant != "full":
                     assert not combined
+                turns_file = Path(result["output"]) / "turns.jsonl"
+                rec = [json.loads(line) for line in turns_file.read_text("utf8").splitlines() if line.strip()]
+                rec = [r for r in rec if r.get("recordedAssistant")]
+                walls = [r["wallMs"] for r in rec if r.get("wallMs") is not None]
+                notifs = sum(1 for r in rec if r.get("notification"))
+                print(f"variant={variant} recorded={len(rec)} notified={notifs}/{len(rec)} "
+                      f"p50={statistics.median(walls):.1f}ms mean={statistics.mean(walls):.1f}ms sum={sum(walls)/1000:.2f}s")
             assert call("compare-web", body) == combined
             merged = call("runs/" + combined["id"])["summary"]
             assert [g["id"] for g in merged["groups"]] == ["native", "float", "full"]
             assert len(merged["webSources"]) == 3
-            print("Harness integration passed")
+            print(f"Harness integration passed in {time.monotonic() - t_start:.1f}s")
         finally:
             process.stdin.close()
             process.wait(timeout=20)

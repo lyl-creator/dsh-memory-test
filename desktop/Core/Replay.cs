@@ -134,7 +134,7 @@ internal sealed partial class Engine
                 });
                 turns.Add(record);
                 turnLog.WriteLine(Json(record));
-                turnLog.Flush();
+                if (check != null || i == test.Turns.Length - 1 || i % 16 == 0) turnLog.Flush();
                 foreach (var item in bill) callLog.WriteLine(Json(item));
                 if (bill.Length != 0) callLog.Flush();
             }
