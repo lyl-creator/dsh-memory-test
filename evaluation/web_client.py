@@ -204,7 +204,8 @@ class Harness:
         notify = queued.get("notify") is True
         completed = False
         try:
-            result = self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold, notify, prefetched=queued)
+            result = self.submit_turn(session, prompt, compact, timeout_ms, request_id, threshold, notify,
+                                      prefetched=queued, assistant=assistant)
             if result["answer"] != assistant:
                 raise HarnessError("Harness 日志中的助手消息与原始回复不同")
             completed = result.get("notification", False)
@@ -236,7 +237,7 @@ class Harness:
             pass
         return None
 
-    def submit_turn(self, session, prompt, compact, timeout_ms, request_id, threshold, notify=False, prefetched=None):
+    def submit_turn(self, session, prompt, compact, timeout_ms, request_id, threshold, notify=False, prefetched=None, assistant=None):
         if (isinstance(prefetched, dict) and prefetched.get("idle") is True
                 and type(prefetched.get("cursor")) is int):
             after = prefetched["cursor"]
@@ -256,11 +257,33 @@ class Harness:
                 raise HarnessError("没有可用的上下文估算值，已停止本段回放。")
             check = {"type": "pressure-check", "session": session, "tokens": tokens, "threshold": threshold}
             compact = tokens >= threshold
+        compact_events = []
         if compact:
+            if assistant is not None:
+                try:
+                    self.replay({"sessionId": session, "requestId": request_id, "cancel": True})
+                except HarnessError:
+                    pass
             result = self.call("commands/execute", {"agentId": session, "line": "/compact", "submittedAttachments": []},
-                               timeout=timeout_ms / 1000 + 5)
+                               timeout=max(timeout_ms / 1000 + 5, 600))
             if check and isinstance(result, dict) and result.get("kind") == "error":
                 raise HarnessError("达到阈值后 Harness 压缩失败，请查看会话记录。")
+            if self.cancelled.is_set():
+                raise HarnessError("评测已终止")
+            if assistant is not None:
+                # Re-arm after /compact so a long compaction cannot expire pending/watch before prompt submission.
+                rearmed = self.replay({"sessionId": session, "requestId": request_id, "user": prompt,
+                                       "assistant": assistant, "notify": True, "observe": session in self.observed})
+                if rearmed.get("busy") is True:
+                    raise HarnessError("评测会话有其他正在处理的输入")
+                notify = rearmed.get("notify") is True
+                if rearmed.get("idle") is True and type(rearmed.get("cursor")) is int:
+                    after_compact = rearmed["cursor"]
+                else:
+                    after_compact = self.session("state", {"sessionId": session})["cursor"]
+                if after_compact > after:
+                    compact_events = self.events(session, after, after_compact)
+                after = after_compact
         if self.cancelled.is_set():
             raise HarnessError("评测已终止")
         observe = session in self.observed
@@ -305,6 +328,8 @@ class Harness:
         if not any(event["type"] == "user/message" and event["data"].get("source", {}).get("rpcId") == request_id
                    for event in events):
             raise HarnessError("会话日志缺少本次输入，无法核对轮次")
+        if compact_events:
+            events = compact_events + events
         self.created[session] = cursor
         result = project_turn(events, session, submitted)
         # Recorded histories normally include the measurements in the completion

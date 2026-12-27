@@ -248,11 +248,11 @@ export function apply(ctx) {
         release(sessionId, watches.get(sessionId));
         const { promise: done, resolve: signal } = Promise.withResolvers();
         const watch = { session, requestId, done, signal, events: [], matched: false, consumed: false };
-        watch.expiry = setTimeout(() => release(sessionId, watch), 120_000);
+        watch.expiry = setTimeout(() => release(sessionId, watch), 600_000);
         watch.expiry.unref();
         watches.set(sessionId, watch);
       }
-      pending.set(sessionId, { requestId, user, assistant, expires: Date.now() + 120_000 });
+      pending.set(sessionId, { requestId, user, assistant, expires: Date.now() + 600_000 });
       const reply = { queued: true, notify, idle, cursor: session.seq - 1 };
       if (input.measure === true) reply.tokens = ctx.tokenMeter.measure(session).totalTokens;
       return Response.json(reply);
